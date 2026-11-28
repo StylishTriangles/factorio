@@ -383,7 +383,7 @@ pub(crate) fn Balancers() -> Html {
                         if station_available(counts.inputs) || station_available(counts.outputs) {
                             <span id="station-adapter-help">{"Station adapters leave one empty tile between groups of six belts."}</span>
                         }
-                        if counts.inputs == 24 && matches!(counts.outputs, 16 | 24 | 32) {
+                        if matches!((counts.inputs, counts.outputs), (16, 6) | (24, 16 | 24 | 32)) {
                             <span>
                                 <label class="belt-compact">
                                     <input ref={compact} type="checkbox" checked={counts.compact}

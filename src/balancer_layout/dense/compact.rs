@@ -1,6 +1,10 @@
 use crate::balancer_layout::{EAST, Layout, compact_layout, push_belt};
 use std::sync::LazyLock;
 
+// Two mirrored Factorio-SAT 8→3 cores feed three shared outlet splitters.
+static REDUCTION_16_TO_6: LazyLock<Vec<String>> =
+    LazyLock::new(|| read_pattern(include_str!("../../../data/compact_16_to_6.txt")));
+
 // Route one outlet from each final splitter of the 24→32 core to the edge.
 static REDUCTION: LazyLock<Vec<String>> =
     LazyLock::new(|| read_pattern(include_str!("../../../data/compact_24_to_16.txt")));
@@ -18,11 +22,12 @@ fn read_pattern(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-pub(super) fn generate(outputs: usize, output_gap: usize) -> Option<Layout> {
-    let pattern = match (outputs, output_gap) {
-        (16, 0) => &*REDUCTION,
-        (16 | 32, _) => &*EXPANSION,
-        (24, _) => &*SQUARE,
+pub(super) fn generate(inputs: usize, outputs: usize, output_gap: usize) -> Option<Layout> {
+    let pattern = match (inputs, outputs, output_gap) {
+        (16, 6, _) => &*REDUCTION_16_TO_6,
+        (24, 16, 0) => &*REDUCTION,
+        (24, 16 | 32, _) => &*EXPANSION,
+        (24, 24, _) => &*SQUARE,
         _ => return None,
     };
     let mut layout = compact_layout(pattern);

@@ -1022,6 +1022,23 @@ mod tests {
     }
 
     #[test]
+    fn compact_16_to_6_keeps_connected_ports_at_every_spacing() {
+        let standard = get_layout(16, 6, 0, 0).unwrap();
+        let compact = get_layout_with_ports(16, 6, Spacing(0), Spacing(0), true).unwrap();
+        assert_eq!((compact.width, compact.height), (13, 16));
+        assert!(compact.width * compact.height < standard.width * standard.height);
+
+        for input_gap in 0..=MAX_GAP {
+            for output_mode in (0..=MAX_GAP).map(Spacing).chain([Station]) {
+                let input_mode = Spacing(input_gap);
+                let layout = get_layout_with_ports(16, 6, input_mode, output_mode, true).unwrap();
+                check_port_geometry(&layout, 16, 6, (input_mode, output_mode));
+                check_tracks(&layout);
+            }
+        }
+    }
+
+    #[test]
     fn compact_reduction_routes_spaced_outputs_from_alternating_splitter_ports() {
         for output_gap in 1..=MAX_GAP {
             let layout =
