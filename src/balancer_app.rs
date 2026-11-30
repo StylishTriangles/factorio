@@ -53,7 +53,7 @@ pub(crate) fn Balancers() -> Html {
     let counts = use_state_eq(|| DEFAULT);
     let has_variant = matches!(
         (counts.inputs, counts.outputs),
-        (16, 6) | (24, 16 | 24 | 32)
+        (7, 24) | (16, 6) | (24, 16 | 24 | 32)
     );
     let choice = use_state_eq(|| Choice::Category(Category::LowestCost));
     let designs = use_memo(*counts, |settings| {

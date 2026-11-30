@@ -1118,6 +1118,13 @@ mod tests {
     }
 
     #[test]
+    fn seven_to_twenty_four_fits_inline_with_adjacent_ports() {
+        let layout = get_layout_with_ports(7, 24, Spacing(0), Spacing(0), true).unwrap();
+        assert_eq!((layout.width, layout.height), (13, 24));
+        check_geometry(&layout, 7, 24, (0, 0));
+    }
+
+    #[test]
     fn compact_16_to_6_keeps_connected_ports_at_every_spacing() {
         let standard = get_layout(16, 6, 0, 0).unwrap();
         let compact = get_layout_with_ports(16, 6, Spacing(0), Spacing(0), true).unwrap();
