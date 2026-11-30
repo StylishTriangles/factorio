@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+mod compose;
+pub use compose::composed_layouts;
 mod dense;
 mod optimize;
 mod station;
@@ -885,6 +887,33 @@ mod tests {
     }
 
     #[test]
+    fn composed_cores_preserve_port_geometry_and_connect_every_input_to_every_output() {
+        for inputs in 1..=16 {
+            for outputs in 1..=8 {
+                for (input, output) in [
+                    (Spacing(0), Spacing(0)),
+                    (Spacing(1), Spacing(MAX_GAP)),
+                    (Station, Spacing(0)),
+                    (Spacing(0), Station),
+                ] {
+                    for layout in composed_layouts(inputs, outputs, input, output) {
+                        check_port_geometry(&layout, inputs, outputs, (input, output));
+                        check_paths(&layout, false);
+                    }
+                }
+            }
+        }
+        // One layout pairs adjacent outlets, the other merges parallel banks.
+        for (inputs, outputs, expected_cost) in [(5, 3, 1235), (9, 6, 4140)] {
+            let best = composed_layouts(inputs, outputs, Spacing(0), Spacing(0))
+                .iter()
+                .map(|l| l.parts.iter().map(|p| p.kind.cost()).sum::<usize>())
+                .min();
+            assert_eq!(best, Some(expected_cost));
+        }
+    }
+
+    #[test]
     fn generated_and_compact_layouts_have_exact_port_spacing() {
         for (inputs, outputs) in [
             (1, 1),
@@ -1209,6 +1238,10 @@ mod tests {
     }
 
     fn check_tracks(layout: &Layout) {
+        check_paths(layout, true);
+    }
+
+    fn check_paths(layout: &Layout, require_all_parts: bool) {
         let mut tiles = HashMap::new();
         for (id, part) in layout.parts.iter().enumerate() {
             tiles.insert((part.x, part.y), id);
@@ -1250,8 +1283,12 @@ mod tests {
             assert!(outputs.iter().all(|output| seen.contains(output)));
             supplied.extend(seen);
         }
-        assert_eq!(supplied.len(), layout.parts.len());
-        assert_eq!(reachable(&upstream, outputs).len(), layout.parts.len());
+        // Some catalog cores include isolated decorative belt loops. Every
+        // input must still reach every output through the composed network.
+        if require_all_parts {
+            assert_eq!(supplied.len(), layout.parts.len());
+        }
+        assert_eq!(supplied, reachable(&upstream, outputs));
     }
 
     fn reachable(edges: &[Vec<usize>], mut to_visit: Vec<usize>) -> HashSet<usize> {

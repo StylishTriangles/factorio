@@ -2,8 +2,8 @@ use crate::app::{SiteHeader, chevron};
 use crate::balancer_blueprint::blueprint_string;
 use crate::balancer_canvas::{Art, draw_layout, draw_legend};
 use crate::balancer_layout::{
-    Layout, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES, get_alternate_two_three,
-    get_layout_with_ports,
+    Layout, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES, composed_layouts,
+    get_alternate_two_three, get_layout_with_ports,
 };
 use crate::graph_viewport::GraphViewport;
 use gloo_timers::callback::Timeout;
@@ -76,6 +76,12 @@ pub(crate) fn Balancers() -> Html {
         if (settings.inputs, settings.outputs) == (2, 3) {
             layouts.extend(get_alternate_two_three(input, output));
         }
+        layouts.extend(composed_layouts(
+            settings.inputs,
+            settings.outputs,
+            input,
+            output,
+        ));
         layouts
             .into_iter()
             .map(|layout| Design {

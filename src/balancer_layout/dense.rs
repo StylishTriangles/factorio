@@ -154,7 +154,7 @@ fn mix_halves(half: i32) -> Option<(i32, Vec<Part>)> {
     Some((width, parts))
 }
 
-fn connect_row(
+pub(super) fn connect_row(
     parts: &mut Vec<Part>,
     occupied: &[bool],
     first: i32,
