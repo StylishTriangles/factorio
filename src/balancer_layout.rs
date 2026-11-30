@@ -46,6 +46,7 @@ pub struct Part {
 pub struct Layout {
     pub width: i32,
     pub height: i32,
+    pub from_sat_catalog: bool,
     pub parts: Vec<Part>,
     pub input_rows: Vec<i32>,
     pub output_rows: Vec<i32>,
@@ -103,7 +104,9 @@ pub fn get_layout_with_ports(
         layout
     };
     let mut layout = if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
-        with_ports(compact_layout(pattern))
+        let mut layout = compact_layout(pattern);
+        layout.from_sat_catalog = true;
+        with_ports(layout)
     } else {
         let standard = with_ports(generate_layout(inputs, outputs));
         let score = |layout: &Layout| (layout.width * layout.height, layout.parts.len());
@@ -116,15 +119,39 @@ pub fn get_layout_with_ports(
             .filter(|candidate| score(candidate) < score(&standard))
             .unwrap_or(standard)
     };
-    index_tracks(&mut layout);
-    let first_column = i32::from(input_mode != PortMode::Station);
-    let last_column = layout.width - i32::from(output_mode != PortMode::Station);
-    tunnel_straight_runs(&mut layout, first_column..last_column);
+    finish_tracks(&mut layout, input_mode, output_mode);
     Some(layout)
 }
 
-fn compact_layout(pattern: &[String]) -> Layout {
-    let width = pattern[0].split_ascii_whitespace().count() as i32;
+pub fn get_alternate_two_three(input_mode: PortMode, output_mode: PortMode) -> Option<Layout> {
+    if !input_mode.valid_for(2) || !output_mode.valid_for(3) {
+        return None;
+    }
+    // Rotate the five-column feedback design to face east. One of four
+    // branches loops back through the south-facing splitter to both final splitters.
+    let mut layout = compact_layout(&[
+        ". .  v  <  <",
+        ". Sv s  .  ^",
+        ". iv >  S> ^",
+        "> >  S> s  >",
+        "> >  s  S> >",
+        ". ov >  s  >",
+        ". >  ^  .  .",
+    ]);
+    route_ports(&mut layout, input_mode, output_mode);
+    finish_tracks(&mut layout, input_mode, output_mode);
+    Some(layout)
+}
+
+fn finish_tracks(layout: &mut Layout, input_mode: PortMode, output_mode: PortMode) {
+    index_tracks(layout);
+    let first_column = i32::from(input_mode != PortMode::Station);
+    let last_column = layout.width - i32::from(output_mode != PortMode::Station);
+    tunnel_straight_runs(layout, first_column..last_column);
+}
+
+fn compact_layout(pattern: &[impl AsRef<str>]) -> Layout {
+    let width = pattern[0].as_ref().split_ascii_whitespace().count() as i32;
     let mut layout = Layout {
         width,
         height: pattern.len() as i32,
@@ -133,7 +160,7 @@ fn compact_layout(pattern: &[String]) -> Layout {
 
     for (y, row) in pattern.iter().enumerate() {
         let y = y as i32;
-        for (x, tile) in row.split_ascii_whitespace().enumerate() {
+        for (x, tile) in row.as_ref().split_ascii_whitespace().enumerate() {
             if matches!(tile, "." | "s") {
                 continue;
             }
@@ -815,6 +842,25 @@ mod tests {
                 .filter(|part| part.kind == Kind::Output)
                 .count()
         );
+    }
+
+    #[test]
+    fn two_to_three_feedback_layout_trades_height_for_length_and_entities() {
+        for gaps in [(0, 0), (1, 2), (MAX_GAP, MAX_GAP)] {
+            let alternate = get_alternate_two_three(Spacing(gaps.0), Spacing(gaps.1)).unwrap();
+            check_geometry(&alternate, 2, 3, gaps);
+            if gaps == (0, 0) {
+                let inline = get_layout(2, 3, 0, 0).unwrap();
+                assert_eq!(
+                    (alternate.width, alternate.height, alternate.parts.len()),
+                    (5, 7, 22)
+                );
+                assert_eq!(alternate.input_rows, [3, 4]);
+                assert_eq!(alternate.output_rows, [3, 4, 5]);
+                assert!(alternate.width < inline.width && alternate.height > inline.height);
+                assert!(alternate.parts.len() < inline.parts.len());
+            }
+        }
     }
 
     #[test]

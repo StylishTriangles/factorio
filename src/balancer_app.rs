@@ -2,9 +2,11 @@ use crate::app::{SiteHeader, chevron};
 use crate::balancer_blueprint::blueprint_string;
 use crate::balancer_canvas::{Art, draw_layout, draw_legend};
 use crate::balancer_layout::{
-    MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES, get_layout_with_ports,
+    Kind, Layout, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES,
+    get_alternate_two_three, get_layout_with_ports,
 };
 use crate::graph_viewport::GraphViewport;
+use gloo_timers::callback::Timeout;
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
@@ -21,7 +23,6 @@ struct Settings {
     output_spacing: usize,
     input_station: bool,
     output_station: bool,
-    compact: bool,
 }
 
 const DEFAULT: Settings = Settings {
@@ -31,7 +32,6 @@ const DEFAULT: Settings = Settings {
     output_spacing: 0,
     input_station: false,
     output_station: false,
-    compact: true,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +51,12 @@ struct Graphics {
 #[function_component]
 pub(crate) fn Balancers() -> Html {
     let counts = use_state_eq(|| DEFAULT);
-    let generated = use_memo(*counts, |settings| {
+    let has_variant = matches!(
+        (counts.inputs, counts.outputs),
+        (16, 6) | (24, 16 | 24 | 32)
+    );
+    let choice = use_state_eq(|| Choice::Category(Category::LowestCost));
+    let designs = use_memo(*counts, |settings| {
         let mode = |station, gap| {
             if station {
                 PortMode::Station
@@ -59,18 +64,53 @@ pub(crate) fn Balancers() -> Html {
                 PortMode::Spacing(gap)
             }
         };
-        get_layout_with_ports(
-            settings.inputs,
-            settings.outputs,
-            mode(settings.input_station, settings.input_spacing),
-            mode(settings.output_station, settings.output_spacing),
-            settings.compact,
-        )
-        .and_then(|layout| {
-            blueprint_string(&layout)
-                .ok()
-                .map(|blueprint| (layout, blueprint))
-        })
+        let input = mode(settings.input_station, settings.input_spacing);
+        let output = mode(settings.output_station, settings.output_spacing);
+        let build = |compact| {
+            get_layout_with_ports(settings.inputs, settings.outputs, input, output, compact)
+        };
+        let mut layouts: Vec<_> = build(true).into_iter().collect();
+        if has_variant {
+            layouts.extend(build(false));
+        }
+        if (settings.inputs, settings.outputs) == (2, 3) {
+            layouts.extend(get_alternate_two_three(input, output));
+        }
+        layouts
+            .into_iter()
+            .map(|layout| Design {
+                cost: entity_cost(&layout),
+                layout,
+            })
+            .collect::<Vec<_>>()
+    });
+    let inline_rows = counts.inputs.max(counts.outputs) as i32;
+    let winner = |category: Category| {
+        designs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, design)| {
+                category
+                    .score(design, inline_rows)
+                    .map(|score| (score, index))
+            })
+            .min()
+            .map(|(_, index)| index)
+    };
+    let effective_choice = match *choice {
+        Choice::Compact(_) if !has_variant => Choice::Category(Category::LowestCost),
+        choice => choice,
+    };
+    let index = match effective_choice {
+        Choice::Category(category) => winner(category),
+        Choice::Compact(false) if has_variant => Some(1),
+        Choice::Compact(_) => Some(0),
+    };
+    let displayed = index
+        .and_then(|i| designs.get(i))
+        .map(|design| &design.layout);
+    let generated = use_memo((*counts, index), |_| {
+        displayed.and_then(|layout| blueprint_string(layout).ok())
     });
     let zoom = use_state_eq(|| 0_u32);
     let feedback = use_state_eq(|| CopyFeedback::Ready);
@@ -85,7 +125,6 @@ pub(crate) fn Balancers() -> Html {
     let output_spacing = use_node_ref();
     let input_station = use_node_ref();
     let output_station = use_node_ref();
-    let compact = use_node_ref();
     let manual = use_node_ref();
     let files = use_node_ref();
     let choose = use_node_ref();
@@ -106,7 +145,6 @@ pub(crate) fn Balancers() -> Html {
         let output_spacing = output_spacing.clone();
         let input_station = input_station.clone();
         let output_station = output_station.clone();
-        let compact = compact.clone();
         Callback::from(move |()| {
             let read = |field: &NodeRef, min: usize, max: usize| {
                 let value = field.cast::<HtmlInputElement>()?.value_as_number();
@@ -129,9 +167,6 @@ pub(crate) fn Balancers() -> Html {
                     .unwrap_or(counts.output_spacing),
                 input_station: station(&input_station, inputs),
                 output_station: station(&output_station, outputs),
-                compact: compact
-                    .cast::<HtmlInputElement>()
-                    .map_or(counts.compact, |input| input.checked()),
             };
             if next != *counts {
                 *copy_revision.borrow_mut() += 1;
@@ -140,19 +175,37 @@ pub(crate) fn Balancers() -> Html {
             }
         })
     };
-    let onblur = regenerate.reform(|_: FocusEvent| ());
-    let on_spacing = regenerate.reform(|_: InputEvent| ());
-    let on_layout = regenerate.reform(|_: Event| ());
-    let onsubmit = Callback::from(move |event: SubmitEvent| {
-        event.prevent_default();
+    let select = {
+        let choice = choice.clone();
+        let feedback = feedback.clone();
+        let copy_revision = copy_revision.clone();
+        Callback::from(move |next| {
+            *copy_revision.borrow_mut() += 1;
+            feedback.set(CopyFeedback::Ready);
+            choice.set(next);
+        })
+    };
+    let pending = use_mut_ref(|| None::<Timeout>);
+    let on_count = {
+        let pending = pending.clone();
+        let regenerate = regenerate.clone();
+        Callback::from(move |_: InputEvent| {
+            let regenerate = regenerate.clone();
+            *pending.borrow_mut() = Some(Timeout::new(650, move || regenerate.emit(())));
+        })
+    };
+    let refresh = Callback::from(move |()| {
+        pending.borrow_mut().take();
         regenerate.emit(());
     });
+    let on_spacing = refresh.reform(|_: InputEvent| ());
+    let on_layout = refresh.reform(|_: Event| ());
     let copy = {
         let generated = generated.clone();
         let feedback = feedback.clone();
         let copy_revision = copy_revision.clone();
         Callback::from(move |_| {
-            let Some((_, code)) = generated.as_ref() else {
+            let Some(code) = generated.as_ref() else {
                 return;
             };
             let clipboard = web_sys::window()
@@ -240,21 +293,21 @@ pub(crate) fn Balancers() -> Html {
 
     let repaint = {
         let (board, area, canvas) = (board.clone(), area.clone(), canvas.clone());
-        let (generated, graphics, zoom) = (generated.clone(), graphics.clone(), *zoom);
+        let (designs, graphics, zoom) = (designs.clone(), graphics.clone(), *zoom);
         Callback::from(move |()| {
-            if let (Some((layout, _)), Some(board), Some(area), Some(canvas)) = (
-                generated.as_ref(),
+            if let (Some(design), Some(board), Some(area), Some(canvas)) = (
+                index.and_then(|i| designs.get(i)),
                 board.cast::<HtmlElement>(),
                 area.cast::<HtmlElement>(),
                 canvas.cast::<HtmlCanvasElement>(),
             ) {
-                draw_layout(layout, zoom, &board, &area, &canvas, &graphics.art);
+                draw_layout(&design.layout, zoom, &board, &area, &canvas, &graphics.art);
             }
         })
     };
     {
         let board = board.clone();
-        use_effect_with((*counts, *zoom), move |_| {
+        use_effect_with((*counts, index, *zoom), move |_| {
             if let Some(board) = board.cast::<HtmlElement>() {
                 board.set_scroll_left(0);
                 board.set_scroll_top(0);
@@ -270,7 +323,7 @@ pub(crate) fn Balancers() -> Html {
             underground.clone(),
         );
         let graphics = graphics.clone();
-        use_effect_with((*counts, *zoom, graphics.revision), move |_| {
+        use_effect_with((*counts, index, *zoom, graphics.revision), move |_| {
             if let (Some(belt), Some(splitter), Some(underground)) = (
                 belt.cast::<HtmlCanvasElement>(),
                 splitter.cast::<HtmlCanvasElement>(),
@@ -324,6 +377,7 @@ pub(crate) fn Balancers() -> Html {
     let copied = *feedback == CopyFeedback::Copied;
     let copying_manually = *feedback == CopyFeedback::Manual;
     let onscroll = Callback::from(move |_: Event| repaint.emit(()));
+    let repo = "https://github.com/StylishTriangles/factorio";
     let footer_link = "https://github.com/R-O-C-K-E-T/Factorio-SAT/blob/main/books/blue_narrow.txt";
 
     html! {
@@ -334,12 +388,12 @@ pub(crate) fn Balancers() -> Html {
                     <h1>{"Belt Balancers"}</h1>
                     <p>{format!("Build and preview express belt balancers with 1–{MAX_LANES} belts per side.")}</p>
                 </div>
-                <form class="settings-panel" aria-label="Balancer settings" {onsubmit}>
+                <section class="settings-panel" aria-label="Balancer settings">
                     <div class="settings-grid">
                         <div class="setting">
                             <h2>{"Inputs"}</h2>
                             <div class="rate-pair">
-                                <NumberField node={inputs} label="Inputs" initial={DEFAULT.inputs} onblur={onblur.clone()}/>
+                                <NumberField node={inputs} label="Inputs" initial={DEFAULT.inputs} oninput={on_count.clone()}/>
                                 {spacing_slider(input_spacing, "Input spacing", counts.input_spacing, counts.input_station, on_spacing.clone())}
                             </div>
                             if station_available(counts.inputs) {
@@ -349,21 +403,42 @@ pub(crate) fn Balancers() -> Html {
                         <div class="setting">
                             <h2>{"Outputs"}</h2>
                             <div class="rate-pair">
-                                <NumberField node={outputs} label="Outputs" initial={DEFAULT.outputs} {onblur}/>
+                                <NumberField node={outputs} label="Outputs" initial={DEFAULT.outputs} oninput={on_count}/>
                                 {spacing_slider(output_spacing, "Output spacing", counts.output_spacing, counts.output_station, on_spacing)}
                             </div>
                             if station_available(counts.outputs) {
                                 {station_checkbox(output_station, "Output station adapter", counts.output_station, on_layout.clone())}
                             }
                         </div>
-                        <div class="setting">
+                        <div class="setting blueprint-setting">
                             <h2>{"Blueprint"}</h2>
                             <div class="belt-actions">
-                                <button class="reset-button belt-generate" type="submit">{"Generate"}</button>
                                 <button class="reset-button" type="button" onclick={copy} disabled={generated.is_none()}>
                                     {if copied { "Copied!" } else { "Copy blueprint" }}
                                 </button>
                             </div>
+                            if !designs.is_empty() {
+                                <div class="design-checks" role="group" aria-label="Choose a blueprint design">
+                                    {for [Category::LowestCost, Category::LowestArea, Category::Inline].into_iter().map(|category| {
+                                        let best = winner(category);
+                                        let meets = best.is_some_and(|i| index.is_none_or(|current| category.score(&designs[current], inline_rows) == category.score(&designs[i], inline_rows)));
+                                        let description = match best.map(|i| &designs[i]) {
+                                            Some(design) => category.description(design),
+                                            None => format!("No inline design with {inline_rows} rows for these port settings."),
+                                        };
+                                        let pressed = effective_choice == Choice::Category(category);
+                                        html! {
+                                            <button type="button" class={classes!("design-check", meets.then_some("meets"))}
+                                                aria-pressed={pressed.to_string()} title={description.clone()}
+                                                onclick={select.reform(move |_| Choice::Category(category))}>
+                                                <span aria-hidden="true">{if meets { "✓ " } else { "× " }}</span>
+                                                {category.label()}
+                                                <span class="sr-only">{format!(". {description}")}</span>
+                                            </button>
+                                        }
+                                    })}
+                                </div>
+                            }
                         </div>
                         <div class="setting">
                             <h2>{"Zoom"}</h2>
@@ -383,26 +458,34 @@ pub(crate) fn Balancers() -> Html {
                         if station_available(counts.inputs) || station_available(counts.outputs) {
                             <span id="station-adapter-help">{"Station adapters leave one empty tile between groups of six belts."}</span>
                         }
-                        if matches!((counts.inputs, counts.outputs), (16, 6) | (24, 16 | 24 | 32)) {
+                        if has_variant {
                             <span>
                                 <label class="belt-compact">
-                                    <input ref={compact} type="checkbox" checked={counts.compact}
-                                        aria-describedby={counts.compact.then_some("compact-throughput")} onchange={on_layout}/>
+                                    <input type="checkbox" checked={index == Some(0)}
+                                        aria-describedby={(index == Some(0)).then_some("compact-throughput")} onchange={select.reform(|event: Event| Choice::Compact(event.target_unchecked_into::<HtmlInputElement>().checked()))}/>
                                     {"Compact layout"}
                                 </label>
                             </span>
-                            if counts.compact {
+                            if index == Some(0) {
                                 <span id="compact-throughput">{"Switch off for better flow when outputs back up."}</span>
                             }
                         }
                     </div>
-                </form>
+                </section>
 
-                if let Some((layout, blueprint)) = generated.as_ref() {
+                if let (Some(layout), Some(blueprint)) = (displayed, generated.as_ref()) {
                     <section class="graph-section" aria-labelledby="belt-heading">
                         <div class="section-heading">
                             <div>
-                                <h2 id="belt-heading">{"Belt layout"}</h2>
+                                <div class="belt-title">
+                                    <h2 id="belt-heading">{"Belt layout"}</h2>
+                                    if layout.from_sat_catalog {
+                                        <span>{"Generated by "}<a href="https://github.com/R-O-C-K-E-T/Factorio-SAT">{"Factorio-SAT"}</a></span>
+                                    } else {
+                                        <strong class="belt-optimized">{"Optimized"}</strong>
+                                    }
+                                </div>
+                                <p>{"Improve this design using Codex or Claude Code "}<a href={repo}>{"HERE"}</a></p>
                                 <p id="belt-instructions">{"Drag to pan. Use Zoom to inspect individual tiles."}</p>
                             </div>
                             <span id="footprint" class="belt-footprint" aria-live="polite">
@@ -427,6 +510,19 @@ pub(crate) fn Balancers() -> Html {
                                 <textarea ref={manual} readonly={true} spellcheck="false" rows="3" value={blueprint.clone()}/>
                             </label>
                         }
+                    </section>
+                } else if effective_choice == Choice::Category(Category::Inline) && index.is_none() && !designs.is_empty() {
+                    <section class="graph-section" role="status">
+                        <div class="section-heading">
+                            <div>
+                                <h2>{format!("No inline {} → {} layout for these port settings", counts.inputs, counts.outputs)}</h2>
+                                <p>{"Prompt for Codex or Claude Code"}</p>
+                                <blockquote class="design-prompt">
+                                    {format!("Design an inline {} to {} express belt balancer and open a PR to ", counts.inputs, counts.outputs)}
+                                    <a href={repo}>{"StylishTriangles/factorio"}</a>
+                                </blockquote>
+                            </div>
+                        </div>
                     </section>
                 } else {
                     <p class="calculation-error" role="alert">{"Choose valid belt counts and spacing to generate a blueprint."}</p>
@@ -458,7 +554,7 @@ struct NumberFieldProps {
     node: NodeRef,
     label: AttrValue,
     initial: usize,
-    onblur: Callback<FocusEvent>,
+    oninput: Callback<InputEvent>,
 }
 
 #[function_component]
@@ -466,8 +562,10 @@ fn NumberField(props: &NumberFieldProps) -> Html {
     let value = use_state_eq(|| props.initial.to_string());
     let oninput = {
         let value = value.clone();
+        let notify = props.oninput.clone();
         Callback::from(move |event: InputEvent| {
             value.set(event.target_unchecked_into::<HtmlInputElement>().value());
+            notify.emit(event);
         })
     };
     html! {
@@ -475,7 +573,7 @@ fn NumberField(props: &NumberFieldProps) -> Html {
             <span class="sr-only">{props.label.clone()}</span>
             <input ref={props.node.clone()} type="number" inputmode="numeric"
                 min="1" max={MAX_LANES.to_string()} step="1" value={(*value).clone()}
-                {oninput} onblur={props.onblur.clone()} required={true}/>
+                {oninput} required={true}/>
             <span class="input-unit" aria-hidden="true">{"belts"}</span>
         </label>
     }
@@ -514,5 +612,75 @@ fn station_checkbox(
             <input ref={node} type="checkbox" aria-label={label} aria-describedby="station-adapter-help" {checked} {onchange}/>
             {"Station adapter"}
         </label>
+    }
+}
+
+fn entity_cost(layout: &Layout) -> usize {
+    layout
+        .parts
+        .iter()
+        .map(|part| match part.kind {
+            Kind::Belt => 10,
+            Kind::Splitter => 30,
+            Kind::Input => 35, // Count each underground pair at its entrance.
+            Kind::Output => 0,
+        })
+        .sum()
+}
+
+struct Design {
+    layout: Layout,
+    cost: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Compact(bool),
+    Category(Category),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Category {
+    LowestCost,
+    LowestArea,
+    Inline,
+}
+
+impl Category {
+    fn label(self) -> &'static str {
+        match self {
+            Self::LowestArea => "Lowest area",
+            Self::Inline => "Inline",
+            Self::LowestCost => "Lowest cost",
+        }
+    }
+
+    fn score(self, design: &Design, inline_rows: i32) -> Option<(usize, usize, bool)> {
+        let area = design.layout.width as usize * design.layout.height as usize;
+        let inline = design.layout.height == inline_rows;
+        match self {
+            Self::LowestCost => Some((design.cost, area, !inline)),
+            Self::LowestArea => Some((area, design.cost, !inline)),
+            Self::Inline => inline.then_some((design.cost, area, false)),
+        }
+    }
+
+    fn description(self, design: &Design) -> String {
+        match self {
+            Self::LowestArea => format!(
+                "Smallest footprint: {} × {} = {} tiles.",
+                design.layout.width,
+                design.layout.height,
+                design.layout.width * design.layout.height
+            ),
+            Self::Inline => format!(
+                "Fits in {} rows, the larger belt count.",
+                design.layout.height
+            ),
+            Self::LowestCost => format!(
+                "Lowest entity cost: {}. Belt 10, splitter 30, underground pair 35.",
+                design.cost
+            ),
+        }
     }
 }

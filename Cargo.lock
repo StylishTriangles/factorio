@@ -72,6 +72,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
+ "gloo-timers",
  "js-sys",
  "serde",
  "serde_json",
