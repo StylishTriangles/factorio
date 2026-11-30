@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 mod dense;
+mod optimize;
 mod station;
 
 pub const MAX_LANES: usize = 64;
@@ -32,6 +33,17 @@ pub enum Kind {
     Splitter,
     Input,
     Output,
+}
+
+impl Kind {
+    pub fn cost(self) -> usize {
+        match self {
+            Self::Belt => 10,
+            Self::Splitter => 30,
+            Self::Input => 35, // Count the underground pair at its entrance.
+            Self::Output => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,23 +115,24 @@ pub fn get_layout_with_ports(
         route_ports(&mut layout, input_mode, output_mode);
         layout
     };
-    let mut layout = if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
-        let mut layout = compact_layout(pattern);
-        layout.from_sat_catalog = true;
-        with_ports(layout)
-    } else {
-        let standard = with_ports(generate_layout(inputs, outputs));
-        let score = |layout: &Layout| (layout.width * layout.height, layout.parts.len());
-        let output_gap = match output_mode {
-            PortMode::Spacing(gap) => gap,
-            PortMode::Station => 0,
+    let (mut layout, procedural) =
+        if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
+            let mut layout = compact_layout(pattern);
+            layout.from_sat_catalog = true;
+            (with_ports(layout), false)
+        } else {
+            let standard = with_ports(generate_layout(inputs, outputs));
+            let score = |layout: &Layout| (layout.width * layout.height, layout.parts.len());
+            let output_gap = match output_mode {
+                PortMode::Spacing(gap) => gap,
+                PortMode::Station => 0,
+            };
+            dense::generate(inputs, outputs, output_gap, use_compact)
+                .map(with_ports)
+                .filter(|candidate| score(candidate) < score(&standard))
+                .map_or((standard, true), |layout| (layout, false))
         };
-        dense::generate(inputs, outputs, output_gap, use_compact)
-            .map(with_ports)
-            .filter(|candidate| score(candidate) < score(&standard))
-            .unwrap_or(standard)
-    };
-    finish_tracks(&mut layout, input_mode, output_mode);
+    finish_tracks(&mut layout, input_mode, output_mode, procedural);
     Some(layout)
 }
 
@@ -139,15 +152,20 @@ pub fn get_alternate_two_three(input_mode: PortMode, output_mode: PortMode) -> O
         ". >  ^  .  .",
     ]);
     route_ports(&mut layout, input_mode, output_mode);
-    finish_tracks(&mut layout, input_mode, output_mode);
+    finish_tracks(&mut layout, input_mode, output_mode, false);
     Some(layout)
 }
 
-fn finish_tracks(layout: &mut Layout, input_mode: PortMode, output_mode: PortMode) {
+fn finish_tracks(
+    layout: &mut Layout,
+    input_mode: PortMode,
+    output_mode: PortMode,
+    procedural: bool,
+) {
     index_tracks(layout);
     let first_column = i32::from(input_mode != PortMode::Station);
     let last_column = layout.width - i32::from(output_mode != PortMode::Station);
-    tunnel_straight_runs(layout, first_column..last_column);
+    tunnel_straight_runs(layout, first_column..last_column, procedural);
 }
 
 fn compact_layout(pattern: &[impl AsRef<str>]) -> Layout {
@@ -655,7 +673,7 @@ fn route_ports(layout: &mut Layout, input_mode: PortMode, output_mode: PortMode)
     layout.output_rows = outputs.rows.into_iter().map(|row| row - top).collect();
 }
 
-fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>) {
+fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>, procedural: bool) {
     // Existing underground belts can block new pairs on the same axis.
     let mut underground = HashSet::new();
     for &((x, y), (end_x, end_y)) in &layout.tunnels {
@@ -667,7 +685,7 @@ fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>) {
         }
     }
 
-    let straight: HashMap<_, _> = layout
+    let mut straight: HashMap<_, _> = layout
         .parts
         .iter()
         .enumerate()
@@ -691,6 +709,9 @@ fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>) {
 
     let mut run = Vec::new();
     let mut keep = vec![true; layout.parts.len()];
+    if procedural {
+        optimize::extend_tunnels(layout, &mut straight, &mut keep);
+    }
     for (&(x, y), &(_, direction)) in &straight {
         let (dx, dy) = DIRECTIONS[direction as usize];
         if straight
@@ -950,7 +971,7 @@ mod tests {
         ]);
         index_tracks(&mut layout);
         let last_column = layout.width - 1;
-        tunnel_straight_runs(&mut layout, 1..last_column);
+        tunnel_straight_runs(&mut layout, 1..last_column, true);
 
         assert_eq!(
             layout.tunnels.iter().copied().collect::<HashSet<_>>(),

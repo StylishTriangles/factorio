@@ -2,8 +2,8 @@ use crate::app::{SiteHeader, chevron};
 use crate::balancer_blueprint::blueprint_string;
 use crate::balancer_canvas::{Art, draw_layout, draw_legend};
 use crate::balancer_layout::{
-    Kind, Layout, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES,
-    get_alternate_two_three, get_layout_with_ports,
+    Layout, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES, get_alternate_two_three,
+    get_layout_with_ports,
 };
 use crate::graph_viewport::GraphViewport;
 use gloo_timers::callback::Timeout;
@@ -79,7 +79,7 @@ pub(crate) fn Balancers() -> Html {
         layouts
             .into_iter()
             .map(|layout| Design {
-                cost: entity_cost(&layout),
+                cost: layout.parts.iter().map(|part| part.kind.cost()).sum(),
                 layout,
             })
             .collect::<Vec<_>>()
@@ -613,19 +613,6 @@ fn station_checkbox(
             {"Station adapter"}
         </label>
     }
-}
-
-fn entity_cost(layout: &Layout) -> usize {
-    layout
-        .parts
-        .iter()
-        .map(|part| match part.kind {
-            Kind::Belt => 10,
-            Kind::Splitter => 30,
-            Kind::Input => 35, // Count each underground pair at its entrance.
-            Kind::Output => 0,
-        })
-        .sum()
 }
 
 struct Design {
