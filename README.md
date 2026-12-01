@@ -1,3 +1,13 @@
+# Factorio Balancers
+Improve the design of any N-to-M balancer automatically via Codex or Claude Code by prompting the agent:
+
+`Improve the design of an [inline] (N) to (M) express belt balancer and open a PR to https://github.com/StylishTriangles/factorio`
+
+Inline is optional if that's what you need, replace the N and M values to whichever layout you're interested to optimize.
+`agents.md` has the details the agent needs to work with. If running locally you'll need `rust`.
+
+[Open the balancers page](https://stylishtriangles.github.io/factorio/balancers)
+
 # Factorio Science Planner
 
 [Open the calculator](https://stylishtriangles.github.io/factorio/)
