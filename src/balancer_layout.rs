@@ -90,6 +90,24 @@ impl PortMode {
             Self::Station => lanes.is_multiple_of(STATION_LANES),
         }
     }
+
+    fn inline_span(self, lanes: usize) -> usize {
+        match self {
+            Self::Spacing(_) => lanes,
+            Self::Station => lanes + lanes.saturating_sub(1) / STATION_LANES,
+        }
+    }
+}
+
+pub fn inline_rows(
+    inputs: usize,
+    outputs: usize,
+    input_mode: PortMode,
+    output_mode: PortMode,
+) -> i32 {
+    input_mode
+        .inline_span(inputs)
+        .max(output_mode.inline_span(outputs)) as i32
 }
 
 pub fn get_layout(
@@ -1565,6 +1583,15 @@ mod tests {
         }
         let four_cars = get_layout_with_ports(24, 24, Station, Station, true).unwrap();
         assert_eq!((four_cars.width, four_cars.height), (39, 27));
+        assert_eq!(four_cars.height, inline_rows(24, 24, Station, Station));
+        assert_eq!(inline_rows(6, 6, Station, Station), 6);
+        assert_eq!(inline_rows(2, 12, Spacing(0), Station), 13);
+        let two_to_twelve = composed_layouts(2, 12, Spacing(0), Station);
+        assert!(
+            two_to_twelve
+                .iter()
+                .any(|l| l.height == inline_rows(2, 12, Spacing(0), Station))
+        );
         assert!(get_layout_with_ports(7, 6, Station, Station, false).is_none());
         assert!(get_layout_with_ports(6, 7, Station, Station, false).is_none());
     }

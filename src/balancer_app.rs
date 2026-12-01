@@ -3,7 +3,7 @@ use crate::balancer_blueprint::blueprint_string;
 use crate::balancer_canvas::{Art, draw_layout, draw_legend};
 use crate::balancer_layout::{
     Layout, LayoutSource, MAX_GAP as MAX_SPACING, MAX_LANES, PortMode, STATION_LANES,
-    composed_layouts, get_alternate_two_three, get_layout_with_ports,
+    composed_layouts, get_alternate_two_three, get_layout_with_ports, inline_rows,
 };
 use crate::graph_viewport::GraphViewport;
 use gloo_timers::callback::Timeout;
@@ -89,7 +89,19 @@ pub(crate) fn Balancers() -> Html {
             })
             .collect::<Vec<_>>()
     });
-    let inline_rows = counts.inputs.max(counts.outputs) as i32;
+    let mode = |station, gap| {
+        if station {
+            PortMode::Station
+        } else {
+            PortMode::Spacing(gap)
+        }
+    };
+    let inline_rows = inline_rows(
+        counts.inputs,
+        counts.outputs,
+        mode(counts.input_station, counts.input_spacing),
+        mode(counts.output_station, counts.output_spacing),
+    );
     let winner = |category: Category| {
         designs
             .iter()
@@ -649,7 +661,7 @@ impl Category {
                 design.layout.width * design.layout.height
             ),
             Self::Inline => format!(
-                "Fits in {} rows, the larger belt count.",
+                "Fits in {} rows, matching the larger port span.",
                 design.layout.height
             ),
             Self::LowestCost => format!(
