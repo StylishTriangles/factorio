@@ -51,11 +51,7 @@ struct Graphics {
 #[function_component]
 pub(crate) fn Balancers() -> Html {
     let counts = use_state_eq(|| DEFAULT);
-    let has_variant = matches!(
-        (counts.inputs, counts.outputs),
-        (7, 24) | (16, 6) | (24, 16 | 24 | 32)
-    );
-    let choice = use_state_eq(|| Choice::Category(Category::LowestCost));
+    let choice = use_state_eq(|| Category::LowestCost);
     let designs = use_memo(*counts, |settings| {
         let mode = |station, gap| {
             if station {
@@ -70,7 +66,10 @@ pub(crate) fn Balancers() -> Html {
             get_layout_with_ports(settings.inputs, settings.outputs, input, output, compact)
         };
         let mut layouts: Vec<_> = build(true).into_iter().collect();
-        if has_variant {
+        if matches!(
+            (settings.inputs, settings.outputs),
+            (7, 24) | (16, 6 | 24) | (24, 16 | 24 | 32)
+        ) {
             layouts.extend(build(false));
         }
         if (settings.inputs, settings.outputs) == (2, 3) {
@@ -103,15 +102,7 @@ pub(crate) fn Balancers() -> Html {
             .min()
             .map(|(_, index)| index)
     };
-    let effective_choice = match *choice {
-        Choice::Compact(_) if !has_variant => Choice::Category(Category::LowestCost),
-        choice => choice,
-    };
-    let index = match effective_choice {
-        Choice::Category(category) => winner(category),
-        Choice::Compact(false) if has_variant => Some(1),
-        Choice::Compact(_) => Some(0),
-    };
+    let index = winner(*choice);
     let displayed = index
         .and_then(|i| designs.get(i))
         .map(|design| &design.layout);
@@ -427,16 +418,19 @@ pub(crate) fn Balancers() -> Html {
                                 <div class="design-checks" role="group" aria-label="Choose a blueprint design">
                                     {for [Category::LowestCost, Category::LowestArea, Category::Inline].into_iter().map(|category| {
                                         let best = winner(category);
-                                        let meets = best.is_some_and(|i| index.is_none_or(|current| category.score(&designs[current], inline_rows) == category.score(&designs[i], inline_rows)));
+                                        let meets = match (category, displayed) {
+                                            (Category::Inline, Some(layout)) => layout.height == inline_rows,
+                                            _ => best.is_some_and(|i| index.is_none_or(|current| category.score(&designs[current], inline_rows) == category.score(&designs[i], inline_rows))),
+                                        };
                                         let description = match best.map(|i| &designs[i]) {
                                             Some(design) => category.description(design),
                                             None => format!("No inline design with {inline_rows} rows for these port settings."),
                                         };
-                                        let pressed = effective_choice == Choice::Category(category);
+                                        let pressed = *choice == category;
                                         html! {
                                             <button type="button" class={classes!("design-check", meets.then_some("meets"))}
                                                 aria-pressed={pressed.to_string()} title={description.clone()}
-                                                onclick={select.reform(move |_| Choice::Category(category))}>
+                                                onclick={select.reform(move |_| category)}>
                                                 <span aria-hidden="true">{if meets { "✓ " } else { "× " }}</span>
                                                 {category.label()}
                                                 <span class="sr-only">{format!(". {description}")}</span>
@@ -463,18 +457,6 @@ pub(crate) fn Balancers() -> Html {
                         <span>{"Spacing in empty tiles between belts. "}<strong>{"0"}</strong>{" puts belts side by side."}</span>
                         if station_available(counts.inputs) || station_available(counts.outputs) {
                             <span id="station-adapter-help">{"Station adapters leave one empty tile between groups of six belts."}</span>
-                        }
-                        if has_variant {
-                            <span>
-                                <label class="belt-compact">
-                                    <input type="checkbox" checked={index == Some(0)}
-                                        aria-describedby={(index == Some(0)).then_some("compact-throughput")} onchange={select.reform(|event: Event| Choice::Compact(event.target_unchecked_into::<HtmlInputElement>().checked()))}/>
-                                    {"Compact layout"}
-                                </label>
-                            </span>
-                            if index == Some(0) {
-                                <span id="compact-throughput">{"Switch off for better flow when outputs back up."}</span>
-                            }
                         }
                     </div>
                 </section>
@@ -517,7 +499,7 @@ pub(crate) fn Balancers() -> Html {
                             </label>
                         }
                     </section>
-                } else if effective_choice == Choice::Category(Category::Inline) && index.is_none() && !designs.is_empty() {
+                } else if *choice == Category::Inline && index.is_none() && !designs.is_empty() {
                     <section class="graph-section" role="status">
                         <div class="section-heading">
                             <div>
@@ -614,7 +596,7 @@ fn station_checkbox(
     onchange: Callback<Event>,
 ) -> Html {
     html! {
-        <label class="belt-compact belt-station">
+        <label class="belt-station">
             <input ref={node} type="checkbox" aria-label={label} aria-describedby="station-adapter-help" {checked} {onchange}/>
             {"Station adapter"}
         </label>
@@ -624,12 +606,6 @@ fn station_checkbox(
 struct Design {
     layout: Layout,
     cost: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Compact(bool),
-    Category(Category),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -5,6 +5,12 @@ use std::sync::LazyLock;
 static EXPANSION_7_TO_24: LazyLock<Vec<String>> =
     LazyLock::new(|| read_pattern(include_str!("../../../data/compact_7_to_24.txt")));
 
+// Four 4→4 input mixers each feed one belt to every 4→6 output bank.
+static LOW_COST_16_TO_24: LazyLock<Vec<String>> =
+    LazyLock::new(|| read_pattern(include_str!("../../../data/low_cost_16_to_24.txt")));
+static EXPANSION_16_TO_24: LazyLock<Vec<String>> =
+    LazyLock::new(|| read_pattern(include_str!("../../../data/compact_16_to_24.txt")));
+
 // Two mirrored Factorio-SAT 8→3 cores feed three shared outlet splitters.
 static REDUCTION_16_TO_6: LazyLock<Vec<String>> =
     LazyLock::new(|| read_pattern(include_str!("../../../data/compact_16_to_6.txt")));
@@ -26,9 +32,18 @@ fn read_pattern(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
 }
 
-pub(super) fn generate(inputs: usize, outputs: usize, output_gap: usize) -> Option<Layout> {
+pub(super) fn generate(
+    inputs: usize,
+    outputs: usize,
+    output_gap: usize,
+    use_compact: bool,
+) -> Option<Layout> {
+    if !use_compact {
+        return (inputs == 16 && outputs == 24).then(|| compact_layout(&*LOW_COST_16_TO_24));
+    }
     let pattern = match (inputs, outputs, output_gap) {
         (7, 24, _) => &*EXPANSION_7_TO_24,
+        (16, 24, _) => &*EXPANSION_16_TO_24,
         (16, 6, _) => &*REDUCTION_16_TO_6,
         (24, 16, 0) => &*REDUCTION,
         (24, 16 | 32, _) => &*EXPANSION,

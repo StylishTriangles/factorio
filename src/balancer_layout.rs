@@ -1118,6 +1118,19 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_to_twenty_four_trades_length_for_build_cost() {
+        let compact = get_layout_with_ports(16, 24, Spacing(0), Spacing(0), true).unwrap();
+        let economical = get_layout(16, 24, 0, 0).unwrap();
+        assert_eq!((compact.width, compact.height), (21, 24));
+        assert_eq!((economical.width, economical.height), (24, 24));
+        let cost = |layout: &Layout| layout.parts.iter().map(|p| p.kind.cost()).sum::<usize>();
+        assert!(cost(&economical) < cost(&compact));
+        for layout in [compact, economical] {
+            check_geometry(&layout, 16, 24, (0, 0));
+        }
+    }
+
+    #[test]
     fn seven_to_twenty_four_fits_inline_with_adjacent_ports() {
         let layout = get_layout_with_ports(7, 24, Spacing(0), Spacing(0), true).unwrap();
         assert_eq!((layout.width, layout.height), (13, 24));

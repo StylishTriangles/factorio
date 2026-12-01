@@ -13,7 +13,7 @@ pub(super) fn generate(
     output_gap: usize,
     use_compact: bool,
 ) -> Option<Layout> {
-    if use_compact && let Some(layout) = compact::generate(inputs, outputs, output_gap) {
+    if let Some(layout) = compact::generate(inputs, outputs, output_gap, use_compact) {
         return Some(layout);
     }
     if inputs == 24 && matches!(outputs, 16 | 32) {
