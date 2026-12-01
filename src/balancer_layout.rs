@@ -1,7 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+mod compose;
+pub use compose::composed_layouts;
 mod dense;
+mod optimize;
+mod route;
 mod station;
 
 pub const MAX_LANES: usize = 64;
@@ -34,6 +38,17 @@ pub enum Kind {
     Output,
 }
 
+impl Kind {
+    pub fn cost(self) -> usize {
+        match self {
+            Self::Belt => 10,
+            Self::Splitter => 30,
+            Self::Input => 35, // Count the underground pair at its entrance.
+            Self::Output => 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Part {
     pub x: i32,
@@ -42,7 +57,7 @@ pub struct Part {
     pub direction: u8,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub width: i32,
     pub height: i32,
@@ -103,23 +118,24 @@ pub fn get_layout_with_ports(
         route_ports(&mut layout, input_mode, output_mode);
         layout
     };
-    let mut layout = if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
-        let mut layout = compact_layout(pattern);
-        layout.from_sat_catalog = true;
-        with_ports(layout)
-    } else {
-        let standard = with_ports(generate_layout(inputs, outputs));
-        let score = |layout: &Layout| (layout.width * layout.height, layout.parts.len());
-        let output_gap = match output_mode {
-            PortMode::Spacing(gap) => gap,
-            PortMode::Station => 0,
+    let (mut layout, procedural) =
+        if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
+            let mut layout = compact_layout(pattern);
+            layout.from_sat_catalog = true;
+            (with_ports(layout), false)
+        } else {
+            let standard = with_ports(generate_layout(inputs, outputs));
+            let score = |layout: &Layout| (layout.width * layout.height, layout.parts.len());
+            let output_gap = match output_mode {
+                PortMode::Spacing(gap) => gap,
+                PortMode::Station => 0,
+            };
+            dense::generate(inputs, outputs, output_gap, use_compact)
+                .map(|(layout, procedural)| (with_ports(layout), procedural))
+                .filter(|(candidate, _)| score(candidate) < score(&standard))
+                .unwrap_or((standard, true))
         };
-        dense::generate(inputs, outputs, output_gap, use_compact)
-            .map(with_ports)
-            .filter(|candidate| score(candidate) < score(&standard))
-            .unwrap_or(standard)
-    };
-    finish_tracks(&mut layout, input_mode, output_mode);
+    finish_tracks(&mut layout, input_mode, output_mode, procedural);
     Some(layout)
 }
 
@@ -139,15 +155,24 @@ pub fn get_alternate_two_three(input_mode: PortMode, output_mode: PortMode) -> O
         ". >  ^  .  .",
     ]);
     route_ports(&mut layout, input_mode, output_mode);
-    finish_tracks(&mut layout, input_mode, output_mode);
+    finish_tracks(&mut layout, input_mode, output_mode, false);
     Some(layout)
 }
 
-fn finish_tracks(layout: &mut Layout, input_mode: PortMode, output_mode: PortMode) {
+fn finish_tracks(
+    layout: &mut Layout,
+    input_mode: PortMode,
+    output_mode: PortMode,
+    procedural: bool,
+) {
     index_tracks(layout);
     let first_column = i32::from(input_mode != PortMode::Station);
     let last_column = layout.width - i32::from(output_mode != PortMode::Station);
-    tunnel_straight_runs(layout, first_column..last_column);
+    if procedural {
+        optimize::compact_columns(layout, first_column..last_column);
+    }
+    let last_column = layout.width - i32::from(output_mode != PortMode::Station);
+    tunnel_straight_runs(layout, first_column..last_column, procedural);
 }
 
 fn compact_layout(pattern: &[impl AsRef<str>]) -> Layout {
@@ -655,7 +680,11 @@ fn route_ports(layout: &mut Layout, input_mode: PortMode, output_mode: PortMode)
     layout.output_rows = outputs.rows.into_iter().map(|row| row - top).collect();
 }
 
-fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>) {
+fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>, procedural: bool) {
+    if procedural {
+        optimize::optimize_tracks(layout, columns);
+        return;
+    }
     // Existing underground belts can block new pairs on the same axis.
     let mut underground = HashSet::new();
     for &((x, y), (end_x, end_y)) in &layout.tunnels {
@@ -864,6 +893,325 @@ mod tests {
     }
 
     #[test]
+    fn composed_cores_preserve_port_geometry_and_connect_every_input_to_every_output() {
+        for inputs in 1..=16 {
+            for outputs in 1..=8 {
+                for (input, output) in [
+                    (Spacing(0), Spacing(0)),
+                    (Spacing(1), Spacing(MAX_GAP)),
+                    (Station, Spacing(0)),
+                    (Spacing(0), Station),
+                ] {
+                    for layout in composed_layouts(inputs, outputs, input, output) {
+                        check_port_geometry(&layout, inputs, outputs, (input, output));
+                        check_paths(&layout, false);
+                    }
+                }
+            }
+        }
+        // Verify improved costs on PR #3's baseline composed sizes.
+        for (inputs, outputs, max_cost) in [(5, 3, 1235), (9, 6, 4140)] {
+            let best = composed_layouts(inputs, outputs, Spacing(0), Spacing(0))
+                .iter()
+                .map(|l| l.parts.iter().map(|p| p.kind.cost()).sum::<usize>())
+                .min();
+            assert!(best.is_some_and(|cost| cost <= max_cost));
+        }
+    }
+
+    #[test]
+    fn composed_layouts_cover_arbitrary_dimensions_with_exact_flow_and_ports() {
+        let cases = [
+            (1, 12),
+            (1, 24),
+            (3, 3),
+            (5, 5),
+            (7, 5),
+            (9, 9),
+            (10, 10),
+            (12, 1),
+            (12, 10),
+            (13, 13),
+            (15, 12),
+            (16, 11),
+            (16, 12),
+            (17, 17),
+            (20, 16),
+            (23, 23),
+            (24, 12),
+            (24, 18),
+            (31, 31),
+            (32, 1),
+            (32, 16),
+            (32, 24),
+            (36, 36),
+            (42, 42),
+            (48, 32),
+            (49, 49),
+            (50, 25),
+            (63, 63),
+            (64, 16),
+            (64, 32),
+            (64, 48),
+            (64, 63),
+            (64, 64),
+        ];
+        let cost = |l: &Layout| l.parts.iter().map(|p| p.kind.cost()).sum::<usize>();
+        for (inputs, outputs) in cases {
+            let candidates = composed_layouts(inputs, outputs, Spacing(0), Spacing(0));
+            assert!(
+                !candidates.is_empty(),
+                "expected composed candidate for {inputs}x{outputs}"
+            );
+            let best_cost = candidates.iter().min_by_key(|l| cost(l)).unwrap();
+            let best_area = candidates
+                .iter()
+                .min_by_key(|l| l.width * l.height)
+                .unwrap();
+            for layout in [best_cost, best_area] {
+                check_port_geometry(layout, inputs, outputs, (Spacing(0), Spacing(0)));
+                check_balanced_flow(layout, inputs, outputs);
+            }
+        }
+        // Verify new inline solutions exist for composite squares, trees, and Clos reductions.
+        for (inputs, outputs) in [
+            (1, 12),
+            (1, 24),
+            (12, 1),
+            (12, 8),
+            (16, 12),
+            (24, 12),
+            (32, 16),
+            (36, 36),
+            (42, 42),
+            (49, 49),
+            (64, 48),
+            (64, 64),
+        ] {
+            let inline_h = inputs.max(outputs) as i32;
+            let candidates = composed_layouts(inputs, outputs, Spacing(0), Spacing(0));
+            let inline = candidates
+                .iter()
+                .find(|l| l.height == inline_h)
+                .unwrap_or_else(|| {
+                    panic!("expected inline composed design for {inputs}x{outputs}")
+                });
+            check_port_geometry(inline, inputs, outputs, (Spacing(0), Spacing(0)));
+            check_balanced_flow(inline, inputs, outputs);
+        }
+        // Verify spaced ports and station adapters work on composed layouts.
+        for (inputs, outputs, in_mode, out_mode) in [
+            (12, 18, Station, Station),
+            (18, 12, Station, Spacing(2)),
+            (24, 12, Spacing(1), Station),
+            (36, 36, Station, Station),
+            (16, 12, Spacing(3), Spacing(MAX_GAP)),
+        ] {
+            let candidates = composed_layouts(inputs, outputs, in_mode, out_mode);
+            assert!(!candidates.is_empty());
+            for layout in &candidates {
+                check_port_geometry(layout, inputs, outputs, (in_mode, out_mode));
+            }
+        }
+    }
+
+    fn check_balanced_flow(layout: &Layout, inputs: usize, outputs: usize) {
+        let mut tile_to_part = HashMap::new();
+        for (id, part) in layout.parts.iter().enumerate() {
+            tile_to_part.insert((part.x, part.y), id);
+            if part.kind == Kind::Splitter {
+                let (dx, dy) = DIRECTIONS[part.direction as usize];
+                tile_to_part.insert((part.x + dy.abs(), part.y + dx.abs()), id);
+            }
+        }
+        let tunnel_exit: HashMap<Tile, usize> = layout
+            .tunnels
+            .iter()
+            .map(|&(entry, exit)| (entry, tile_to_part[&exit]))
+            .collect();
+        let n = layout.parts.len();
+        let out_row_idx: HashMap<i32, usize> = layout
+            .output_rows
+            .iter()
+            .enumerate()
+            .map(|(j, &r)| (r, j))
+            .collect();
+        let mut outs = vec![Vec::new(); n];
+        for (id, part) in layout.parts.iter().enumerate() {
+            let (dx, dy) = DIRECTIONS[part.direction as usize];
+            match part.kind {
+                Kind::Input => {
+                    if let Some(&dst) = tunnel_exit.get(&(part.x, part.y)) {
+                        outs[id].push(dst);
+                    }
+                }
+                Kind::Belt | Kind::Output => {
+                    if part.x == layout.width - 1
+                        && part.direction == EAST
+                        && let Some(&j) = out_row_idx.get(&part.y)
+                    {
+                        outs[id].push(n + j);
+                        continue;
+                    }
+                    if let Some(&dst) = tile_to_part.get(&(part.x + dx, part.y + dy)) {
+                        outs[id].push(dst);
+                    }
+                }
+                Kind::Splitter => {
+                    for lane in 0..2 {
+                        let tx = part.x + dy.abs() * lane;
+                        let ty = part.y + dx.abs() * lane;
+                        if tx == layout.width - 1
+                            && part.direction == EAST
+                            && let Some(&j) = out_row_idx.get(&ty)
+                        {
+                            outs[id].push(n + j);
+                            continue;
+                        }
+                        if let Some(&dst) = tile_to_part.get(&(tx + dx, ty + dy)) {
+                            outs[id].push(dst);
+                        }
+                    }
+                }
+            }
+        }
+        let in_parts: Vec<usize> = layout
+            .input_rows
+            .iter()
+            .map(|&r| tile_to_part[&(0, r)])
+            .collect();
+
+        // Single-input steady-state balance: each input delivers 1/N to every output.
+        let expected = 1.0 / outputs as f64;
+        let sample_inputs: Vec<usize> = if inputs <= 12 {
+            (0..inputs).collect()
+        } else {
+            let mut v = vec![0, 1, inputs / 3, inputs / 2, inputs - 2, inputs - 1];
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        for inp in sample_inputs {
+            let mut flow = vec![0.0_f64; n];
+            let mut next = vec![0.0_f64; n];
+            let mut out_acc = vec![0.0_f64; outputs];
+            flow[in_parts[inp]] = 1.0;
+            for _ in 0..3000 {
+                next.fill(0.0);
+                let mut active = 0.0_f64;
+                for id in 0..n {
+                    let f = flow[id];
+                    if f <= 1e-14 {
+                        continue;
+                    }
+                    active += f;
+                    let deg = outs[id].len();
+                    if deg == 0 {
+                        continue;
+                    }
+                    let share = f / deg as f64;
+                    for &dst in &outs[id] {
+                        if dst >= n {
+                            out_acc[dst - n] += share;
+                        } else {
+                            next[dst] += share;
+                        }
+                    }
+                }
+                std::mem::swap(&mut flow, &mut next);
+                if active < 1e-10 {
+                    break;
+                }
+            }
+            for (j, &val) in out_acc.iter().enumerate() {
+                assert!(
+                    (val - expected).abs() < 1e-4,
+                    "{inputs}x{outputs} input {inp} output {j}: got {val}, expected {expected}"
+                );
+            }
+        }
+
+        // Saturated throughput capacity via Dinic max-flow >= min(M, N).
+        let src = n + outputs;
+        let snk = src + 1;
+        let mut adj: Vec<Vec<(usize, i32, usize)>> = vec![Vec::new(); snk + 1];
+        let mut add_edge = |u: usize, v: usize, cap: i32| {
+            let a = adj[u].len();
+            let b = adj[v].len();
+            adj[u].push((v, cap, b));
+            adj[v].push((u, 0, a));
+        };
+        for &inp_id in &in_parts {
+            add_edge(src, inp_id, 1);
+        }
+        for j in 0..outputs {
+            add_edge(n + j, snk, 1);
+        }
+        for (id, edges) in outs.iter().enumerate() {
+            for &dst in edges {
+                add_edge(id, dst, 1);
+            }
+        }
+        let mut max_flow = 0;
+        loop {
+            let mut level = vec![-1_i32; snk + 1];
+            let mut queue = std::collections::VecDeque::new();
+            level[src] = 0;
+            queue.push_back(src);
+            while let Some(u) = queue.pop_front() {
+                for &(v, cap, _) in &adj[u] {
+                    if cap > 0 && level[v] < 0 {
+                        level[v] = level[u] + 1;
+                        queue.push_back(v);
+                    }
+                }
+            }
+            if level[snk] < 0 {
+                break;
+            }
+            let mut ptr = vec![0usize; snk + 1];
+            fn dfs(
+                adj: &mut [Vec<(usize, i32, usize)>],
+                level: &[i32],
+                ptr: &mut [usize],
+                u: usize,
+                t: usize,
+                pushed: i32,
+            ) -> i32 {
+                if pushed == 0 || u == t {
+                    return pushed;
+                }
+                while ptr[u] < adj[u].len() {
+                    let (v, cap, rev) = adj[u][ptr[u]];
+                    if cap > 0 && level[v] == level[u] + 1 {
+                        let tr = dfs(adj, level, ptr, v, t, pushed.min(cap));
+                        if tr > 0 {
+                            adj[u][ptr[u]].1 -= tr;
+                            adj[v][rev].1 += tr;
+                            return tr;
+                        }
+                    }
+                    ptr[u] += 1;
+                }
+                0
+            }
+            loop {
+                let pushed = dfs(&mut adj, &level, &mut ptr, src, snk, i32::MAX);
+                if pushed == 0 {
+                    break;
+                }
+                max_flow += pushed;
+            }
+        }
+        assert_eq!(
+            max_flow,
+            inputs.min(outputs) as i32,
+            "{inputs}x{outputs}: max-flow {max_flow} != {}",
+            inputs.min(outputs)
+        );
+    }
+
+    #[test]
     fn generated_and_compact_layouts_have_exact_port_spacing() {
         for (inputs, outputs) in [
             (1, 1),
@@ -950,7 +1298,7 @@ mod tests {
         ]);
         index_tracks(&mut layout);
         let last_column = layout.width - 1;
-        tunnel_straight_runs(&mut layout, 1..last_column);
+        tunnel_straight_runs(&mut layout, 1..last_column, true);
 
         assert_eq!(
             layout.tunnels.iter().copied().collect::<HashSet<_>>(),
@@ -1065,6 +1413,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sixteen_to_twenty_four_trades_length_for_build_cost() {
+        let compact = get_layout_with_ports(16, 24, Spacing(0), Spacing(0), true).unwrap();
+        let economical = get_layout(16, 24, 0, 0).unwrap();
+        assert_eq!((compact.width, compact.height), (21, 24));
+        assert_eq!((economical.width, economical.height), (24, 24));
+        let cost = |layout: &Layout| layout.parts.iter().map(|p| p.kind.cost()).sum::<usize>();
+        assert!(cost(&economical) < cost(&compact));
+        for layout in [compact, economical] {
+            check_geometry(&layout, 16, 24, (0, 0));
+        }
+    }
+
+    #[test]
+    fn seven_to_twenty_four_fits_inline_with_adjacent_ports() {
+        let layout = get_layout_with_ports(7, 24, Spacing(0), Spacing(0), true).unwrap();
+        assert_eq!((layout.width, layout.height), (13, 24));
+        check_geometry(&layout, 7, 24, (0, 0));
     }
 
     #[test]
@@ -1188,6 +1556,10 @@ mod tests {
     }
 
     fn check_tracks(layout: &Layout) {
+        check_paths(layout, true);
+    }
+
+    fn check_paths(layout: &Layout, require_all_parts: bool) {
         let mut tiles = HashMap::new();
         for (id, part) in layout.parts.iter().enumerate() {
             tiles.insert((part.x, part.y), id);
@@ -1229,8 +1601,12 @@ mod tests {
             assert!(outputs.iter().all(|output| seen.contains(output)));
             supplied.extend(seen);
         }
-        assert_eq!(supplied.len(), layout.parts.len());
-        assert_eq!(reachable(&upstream, outputs).len(), layout.parts.len());
+        // Some catalog cores include isolated decorative belt loops. Every
+        // input must still reach every output through the composed network.
+        if require_all_parts {
+            assert_eq!(supplied.len(), layout.parts.len());
+        }
+        assert_eq!(supplied, reachable(&upstream, outputs));
     }
 
     fn reachable(edges: &[Vec<usize>], mut to_visit: Vec<usize>) -> HashSet<usize> {
