@@ -99,6 +99,15 @@ pub fn get_layout(
     )
 }
 
+fn catalog_core(inputs: usize, outputs: usize) -> Option<(Layout, bool)> {
+    if inputs == 4 && outputs == 4 {
+        return Some((dense::core_4_to_4(), false));
+    }
+    PATTERNS
+        .get(&format!("{inputs}x{outputs}"))
+        .map(|pattern| (compact_layout(pattern), true))
+}
+
 pub fn get_layout_with_ports(
     inputs: usize,
     outputs: usize,
@@ -119,9 +128,8 @@ pub fn get_layout_with_ports(
         layout
     };
     let (mut layout, procedural) =
-        if let Some(pattern) = PATTERNS.get(&format!("{inputs}x{outputs}")) {
-            let mut layout = compact_layout(pattern);
-            layout.from_sat_catalog = true;
+        if let Some((mut layout, from_sat)) = catalog_core(inputs, outputs) {
+            layout.from_sat_catalog = from_sat;
             (with_ports(layout), false)
         } else {
             let standard = with_ports(generate_layout(inputs, outputs));
@@ -1234,7 +1242,32 @@ mod tests {
         assert!(adjacent.height < 80, "oversized 12×12: {}", adjacent.height);
         assert!(adjacent.width < 70, "overly wide 12×12: {}", adjacent.width);
         let compact = get_layout(4, 4, 0, 0).unwrap();
-        assert_eq!((compact.width, compact.height), (10, 4));
+        assert_eq!((compact.width, compact.height), (7, 4));
+    }
+
+    #[test]
+    fn inline_four_to_four_is_compact_balanced_and_clean_at_all_spacings() {
+        let layout = get_layout(4, 4, 0, 0).unwrap();
+        assert_eq!((layout.width, layout.height), (7, 4));
+        assert!(!layout.from_sat_catalog);
+        let cost: usize = layout.parts.iter().map(|part| part.kind.cost()).sum();
+        assert_eq!(cost, 330);
+        assert_eq!(layout.parts.len(), 22);
+        assert!(layout.feeds.values().all(|feeds| feeds.len() == 1));
+        check_tracks(&layout);
+        check_balanced_flow(&layout, 4, 4);
+
+        for input_gap in 0..=MAX_GAP {
+            for output_gap in 0..=MAX_GAP {
+                let spaced = get_layout(4, 4, input_gap, output_gap).unwrap();
+                check_geometry(&spaced, 4, 4, (input_gap, output_gap));
+                assert!(spaced.feeds.values().all(|feeds| feeds.len() == 1));
+                check_tracks(&spaced);
+                if input_gap <= 2 && output_gap <= 2 {
+                    check_balanced_flow(&spaced, 4, 4);
+                }
+            }
+        }
     }
 
     #[test]

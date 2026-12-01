@@ -4,6 +4,7 @@ use super::{
 };
 
 mod compact;
+pub(super) use compact::core_4_to_4;
 mod rectangular;
 mod square_24;
 

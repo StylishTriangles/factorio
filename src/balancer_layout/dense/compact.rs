@@ -1,6 +1,11 @@
 use crate::balancer_layout::{EAST, Layout, compact_layout, push_belt};
 use std::sync::LazyLock;
 
+// Symmetric 7×4 inline 4→4 butterfly: outer belts step into the middle splitter
+// while the inner pair tunnels cleanly beneath it to the final middle splitter.
+static SQUARE_4_TO_4: LazyLock<Vec<String>> =
+    LazyLock::new(|| read_pattern(include_str!("../../../data/compact_4_to_4.txt")));
+
 // Four reversed Factorio-SAT 6→2 cores each receive an equal share of all seven inputs.
 static EXPANSION_7_TO_24: LazyLock<Vec<String>> =
     LazyLock::new(|| read_pattern(include_str!("../../../data/compact_7_to_24.txt")));
@@ -30,6 +35,10 @@ static EXPANSION: LazyLock<Vec<String>> =
 
 fn read_pattern(text: &str) -> Vec<String> {
     text.lines().map(str::to_owned).collect()
+}
+
+pub(in crate::balancer_layout) fn core_4_to_4() -> Layout {
+    compact_layout(&SQUARE_4_TO_4)
 }
 
 pub(super) fn generate(

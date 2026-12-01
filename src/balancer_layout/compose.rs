@@ -1,7 +1,7 @@
 // Assemble compact catalog and dense cores into rectangular balancers for arbitrary M×N.
 use super::{
     DIRECTIONS, EAST, EXPRESS_TUNNEL_SPAN, Kind, Layout, NORTH, PATTERNS, Part, PortMode, SOUTH,
-    WEST, compact_layout,
+    WEST, catalog_core, compact_layout,
     dense::{self, connect_row},
     east_belts, finish_tracks, index_tracks, push_belt,
     route::{route_permutation_inline, route_wires},
@@ -579,8 +579,8 @@ fn dense_square_core(k: usize, inline_only: bool) -> Option<Layout> {
     if k == 1 {
         return Some(one_to_one());
     }
-    if let Some(pattern) = PATTERNS.get(&format!("{k}x{k}")) {
-        return Some(compact_layout(pattern));
+    if let Some((layout, _)) = catalog_core(k, k) {
+        return Some(layout);
     }
     if k == 24 {
         return dense::generate(24, 24, 0, true).map(|(l, _)| l);
@@ -594,10 +594,8 @@ fn dense_square_core(k: usize, inline_only: bool) -> Option<Layout> {
             if k.is_multiple_of(p) {
                 let q = k / p;
                 if BASE.contains(&q) && p <= q {
-                    let left = (0..p)
-                        .map(|_| compact_layout(PATTERNS.get(&format!("{q}x{q}")).unwrap()))
-                        .collect();
-                    let right = compact_layout(PATTERNS.get(&format!("{p}x{p}")).unwrap());
+                    let left = (0..p).map(|_| catalog_core(q, q).unwrap().0).collect();
+                    let right = catalog_core(p, p).unwrap().0;
                     if let Some(layout) = build_clos(left, right, q, false) {
                         return Some(layout);
                     }
@@ -616,10 +614,8 @@ fn dense_square_core(k: usize, inline_only: bool) -> Option<Layout> {
         if k.is_multiple_of(p) {
             let q = k / p;
             if BASE.contains(&q) && p <= q {
-                let left = (0..p)
-                    .map(|_| compact_layout(PATTERNS.get(&format!("{q}x{q}")).unwrap()))
-                    .collect();
-                let right = compact_layout(PATTERNS.get(&format!("{p}x{p}")).unwrap());
+                let left = (0..p).map(|_| catalog_core(q, q).unwrap().0).collect();
+                let right = catalog_core(p, p).unwrap().0;
                 if let Some(layout) = build_clos(left, right, q, inline_only)
                     && (!inline_only || layout.height == k as i32)
                 {
@@ -664,8 +660,8 @@ impl CoreCache {
         if m == 1 && n == 1 {
             return Some(one_to_one());
         }
-        if let Some(pattern) = PATTERNS.get(&format!("{m}x{n}")) {
-            return Some(compact_layout(pattern));
+        if let Some((layout, _)) = catalog_core(m, n) {
+            return Some(layout);
         }
         if n == 1 {
             return Some(merge_tree(m));
@@ -687,8 +683,8 @@ impl CoreCache {
         }
         // Pair outputs from a catalog core `m -> 2*n`.
         if 2 * n <= 8
-            && let Some(core) = PATTERNS.get(&format!("{m}x{}", 2 * n))
-            && let Some(paired) = pair_outputs(compact_layout(core))
+            && let Some((core, _)) = catalog_core(m, 2 * n)
+            && let Some(paired) = pair_outputs(core)
         {
             return Some(paired);
         }
@@ -696,10 +692,9 @@ impl CoreCache {
         if n <= 8 && m > 1 && m <= 2 * n {
             let mut best: Option<Layout> = None;
             for upper in m.saturating_sub(n).max(1)..=m / 2 {
-                if let (Some(a), Some(b)) = (
-                    PATTERNS.get(&format!("{upper}x{n}")),
-                    PATTERNS.get(&format!("{}x{n}", m - upper)),
-                ) && let Some(cand) = parallel(compact_layout(a), compact_layout(b))
+                if let (Some((a, _)), Some((b, _))) =
+                    (catalog_core(upper, n), catalog_core(m - upper, n))
+                    && let Some(cand) = parallel(a, b)
                     && best
                         .as_ref()
                         .is_none_or(|cur| cand.width * cand.height < cur.width * cur.height)
@@ -771,10 +766,8 @@ pub fn composed_layouts(
             if inputs.is_multiple_of(p) {
                 let q = inputs / p;
                 if BASE.contains(&q) && p <= q {
-                    let left: Vec<_> = (0..p)
-                        .map(|_| compact_layout(PATTERNS.get(&format!("{q}x{q}")).unwrap()))
-                        .collect();
-                    let right = compact_layout(PATTERNS.get(&format!("{p}x{p}")).unwrap());
+                    let left: Vec<_> = (0..p).map(|_| catalog_core(q, q).unwrap().0).collect();
+                    let right = catalog_core(p, p).unwrap().0;
                     if let Some(l) = build_clos(left.clone(), right.clone(), q, false) {
                         add(l);
                     }
@@ -788,8 +781,8 @@ pub fn composed_layouts(
 
     // 3. Pair outputs from a `M -> 2*N` core (catalog, dense square, compact, or Clos).
     if 2 * outputs <= super::MAX_LANES {
-        if let Some(core) = PATTERNS.get(&format!("{inputs}x{}", 2 * outputs))
-            && let Some(layout) = pair_outputs(compact_layout(core))
+        if let Some((core, _)) = catalog_core(inputs, 2 * outputs)
+            && let Some(layout) = pair_outputs(core)
         {
             add(layout);
         }
@@ -863,13 +856,13 @@ pub fn composed_layouts(
         if outputs <= 8 {
             // Try all catalog pairs (preserves all original PR #3 candidates).
             for upper in lo..=hi {
-                let (Some(a), Some(b)) = (
-                    PATTERNS.get(&format!("{upper}x{outputs}")),
-                    PATTERNS.get(&format!("{}x{outputs}", inputs - upper)),
+                let (Some((a, _)), Some((b, _))) = (
+                    catalog_core(upper, outputs),
+                    catalog_core(inputs - upper, outputs),
                 ) else {
                     continue;
                 };
-                if let Some(layout) = parallel(compact_layout(a), compact_layout(b)) {
+                if let Some(layout) = parallel(a, b) {
                     add(layout);
                 }
             }
