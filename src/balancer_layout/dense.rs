@@ -12,12 +12,12 @@ pub(super) fn generate(
     outputs: usize,
     output_gap: usize,
     use_compact: bool,
-) -> Option<Layout> {
+) -> Option<(Layout, bool)> {
     if let Some(layout) = compact::generate(inputs, outputs, output_gap, use_compact) {
-        return Some(layout);
+        return Some((layout, false));
     }
     if inputs == 24 && matches!(outputs, 16 | 32) {
-        return rectangular::generate(outputs as i32);
+        return rectangular::generate(outputs as i32).map(|layout| (layout, true));
     }
     if inputs != outputs || inputs == 0 || !inputs.is_multiple_of(2) {
         return None;
@@ -36,10 +36,19 @@ pub(super) fn generate(
         push_belt(&mut layout.parts, layout.width + 1, y, EAST);
     }
     layout.width += 2;
-    Some(layout)
+    Some((layout, true))
 }
 
-fn square(size: usize) -> Option<Layout> {
+pub(super) fn square(size: usize) -> Option<Layout> {
+    if size == 24
+        && let Some(mut layout) = compact::generate(24, 24, 0, true)
+    {
+        for y in 0..layout.height {
+            push_belt(&mut layout.parts, layout.width, y, EAST);
+        }
+        layout.width += 1;
+        return Some(layout);
+    }
     if let Some(pattern) = PATTERNS.get(&format!("{size}x{size}")) {
         let layout = compact_layout(pattern);
         let rows = 0..size as i32;
