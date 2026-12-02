@@ -1,7 +1,7 @@
 // Assemble compact catalog and dense cores into rectangular balancers for arbitrary M×N.
 use super::{
     DIRECTIONS, EAST, EXPRESS_TUNNEL_SPAN, Kind, Layout, NORTH, PATTERNS, Part, PortMode, SOUTH,
-    WEST, catalog_core, compact_layout,
+    WEST, accepts_feed, catalog_core, compact_layout,
     dense::{self, connect_row},
     east_belts, finish_tracks, index_tracks, push_belt,
     route::{route_permutation_inline, route_wires},
@@ -25,19 +25,21 @@ fn prune_unsupplied(layout: &mut Layout) {
     let mut downstream = vec![Vec::new(); layout.parts.len()];
     for (id, part) in layout.parts.iter().enumerate() {
         let (dx, dy) = DIRECTIONS[part.direction as usize];
-        let mut connect = |tile: (i32, i32)| {
-            if let Some(&target) = tiles.get(&tile) {
+        let mut connect = |tile: (i32, i32), check_feed: bool| {
+            if let Some(&target) = tiles.get(&tile)
+                && (!check_feed || accepts_feed(layout.parts[target], part.direction))
+            {
                 downstream[id].push(target);
             }
         };
         if part.kind == Kind::Input {
             if let Some(&end) = tunnel_ends.get(&(part.x, part.y)) {
-                connect(end);
+                connect(end, false);
             }
         } else {
-            connect((part.x + dx, part.y + dy));
+            connect((part.x + dx, part.y + dy), true);
             if part.kind == Kind::Splitter {
-                connect((part.x + dx + dy.abs(), part.y + dy + dx.abs()));
+                connect((part.x + dx + dy.abs(), part.y + dy + dx.abs()), true);
             }
         }
     }
@@ -401,9 +403,11 @@ fn parallel(mut top: Layout, mut bottom: Layout) -> Option<Layout> {
     }));
     top.height += bottom.height;
 
-    // Try compact staggered 4-column pitch with vertical underground shafts first;
-    // fall back to 5-column pitch if a row has tight crossings.
-    let bridge = build_parallel_bridge(&top.output_rows, &lower_rows, top.height, 4)
+    // Try compact staggered 3-column pitch (where an eastbound underground exit
+    // hood at `x + 1` blocks the unused splitter pin without needing an extra
+    // gap column), falling back to 4- or 5-column pitch on tight crossings.
+    let bridge = build_parallel_bridge(&top.output_rows, &lower_rows, top.height, 3)
+        .or_else(|| build_parallel_bridge(&top.output_rows, &lower_rows, top.height, 4))
         .or_else(|| build_parallel_bridge(&top.output_rows, &lower_rows, top.height, 5))?;
     let (bridge_w, bridge_parts) = bridge;
     top.parts.extend(bridge_parts.into_iter().map(|mut p| {
@@ -423,7 +427,7 @@ fn build_parallel_bridge(
     let n = upper_rows.len();
     let even_slots = n.div_ceil(2);
     let slot_x = |i: usize| {
-        let slot = if pitch == 4 {
+        let slot = if pitch <= 4 {
             if i < even_slots {
                 2 * i
             } else {
@@ -434,7 +438,7 @@ fn build_parallel_bridge(
         };
         3 + pitch * slot as i32
     };
-    let width = pitch * n as i32 + 2;
+    let width = pitch * n as i32 + if pitch == 3 { 3 } else { 2 };
     let mut blocked = vec![vec![false; width as usize]; height as usize];
     let mut bridge = Vec::new();
     for (i, (&upper, &lower)) in upper_rows.iter().zip(lower_rows).enumerate() {
@@ -442,8 +446,11 @@ fn build_parallel_bridge(
         if upper + 1 >= height {
             return None;
         }
-        // Reserve splitter tiles and leave the second output pin empty.
-        for col in x - 1..=x + 1 {
+        // At pitch 3, only `(x - 1, upper + 1)` and `(x, upper + 1)` are blocked:
+        // any horizontal track crossing `x` on `upper + 1` exits underground at
+        // `x + 1` (or later), so its exit hood blocks the splitter's unused pin.
+        let right_reserve = if pitch == 3 { x } else { x + 1 };
+        for col in x - 1..=right_reserve {
             if blocked[(upper + 1) as usize][col as usize] {
                 return None;
             }

@@ -1,4 +1,7 @@
-use super::{DIRECTIONS, EAST, EXPRESS_TUNNEL_SPAN, Kind, Layout, Part, Tile, WEST, index_tracks};
+use super::{
+    DIRECTIONS, EAST, EXPRESS_TUNNEL_SPAN, Kind, Layout, Part, Tile, WEST, accepts_feed,
+    index_tracks,
+};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -37,10 +40,10 @@ pub(super) fn compact_columns(layout: &mut Layout, columns: Range<i32>) {
                 blocked[x as usize] = true;
             }
         }
-        let mut occupied = HashSet::with_capacity(layout.parts.len());
-        for part in &layout.parts {
+        let mut occupied = HashMap::with_capacity(layout.parts.len());
+        for &part in &layout.parts {
             let x = part.x as usize;
-            occupied.insert((part.x, part.y));
+            occupied.insert((part.x, part.y), part);
             match part.kind {
                 Kind::Belt if matches!(part.direction, EAST | WEST) => {
                     let tile = (part.x, part.y);
@@ -55,12 +58,12 @@ pub(super) fn compact_columns(layout: &mut Layout, columns: Range<i32>) {
                 Kind::Splitter => {
                     blocked[x] = true;
                     if part.direction.is_multiple_of(2) {
-                        occupied.insert((part.x + 1, part.y));
+                        occupied.insert((part.x + 1, part.y), part);
                         if x + 1 < blocked.len() {
                             blocked[x + 1] = true;
                         }
                     } else {
-                        occupied.insert((part.x, part.y + 1));
+                        occupied.insert((part.x, part.y + 1), part);
                     }
                 }
                 _ => {
@@ -68,11 +71,24 @@ pub(super) fn compact_columns(layout: &mut Layout, columns: Range<i32>) {
                 }
             }
         }
-        // Never collapse an empty tile that a neighboring part feeds into
-        // (e.g., an intentionally unused splitter outlet).
-        for &(fx, fy) in layout.feeds.keys() {
-            if (0..layout.width).contains(&fx) && !occupied.contains(&(fx, fy)) {
-                blocked[fx as usize] = true;
+        // Never collapse an empty tile that an adjacent outlet feeds into if the
+        // part sliding into its place would accept that feed. Parts that block
+        // the feed (e.g. a perpendicular splitter side or an underground exit hood)
+        // safely keep the outlet closed.
+        for (&(fx, fy), dirs) in &layout.feeds {
+            if !(0..layout.width).contains(&fx) || occupied.contains_key(&(fx, fy)) {
+                continue;
+            }
+            for &dir in dirs {
+                let (dx, dy) = DIRECTIONS[dir as usize];
+                let neighbor = (fx + dx, fy + dy);
+                if dy != 0
+                    || occupied
+                        .get(&neighbor)
+                        .is_some_and(|&dst| accepts_feed(dst, dir))
+                {
+                    blocked[fx as usize] = true;
+                }
             }
         }
         for &(entry, exit) in &layout.tunnels {
@@ -591,5 +607,51 @@ mod tests {
         index_tracks(&mut layout);
         compact_columns(&mut layout, 1..4);
         assert_eq!(layout.width, 5);
+    }
+
+    #[test]
+    fn compact_columns_allows_blocking_unused_splitter_outlet_with_hood_or_splitter_side() {
+        let mut layout = Layout {
+            width: 6,
+            height: 2,
+            input_rows: vec![0, 1],
+            output_rows: vec![0, 1],
+            ..Layout::default()
+        };
+        // Row 1 tunnels under the eastbound splitter and exits at x=4 (`o>`).
+        // Column 3 only has a pass-through belt on row 0 and empty space on row 1,
+        // so collapsing column 3 places `o>`'s rear hood directly against the
+        // unused bottom pin of the splitter at x=2 — blocked in Factorio.
+        push_belt(&mut layout.parts, 0, 0, EAST);
+        push_belt(&mut layout.parts, 1, 0, EAST);
+        layout.parts.push(Part {
+            x: 2,
+            y: 0,
+            kind: Kind::Splitter,
+            direction: EAST,
+        });
+        push_belt(&mut layout.parts, 3, 0, EAST);
+        push_belt(&mut layout.parts, 4, 0, EAST);
+        push_belt(&mut layout.parts, 5, 0, EAST);
+
+        push_belt(&mut layout.parts, 0, 1, EAST);
+        layout.parts.push(Part {
+            x: 1,
+            y: 1,
+            kind: Kind::Input,
+            direction: EAST,
+        });
+        layout.parts.push(Part {
+            x: 4,
+            y: 1,
+            kind: Kind::Output,
+            direction: EAST,
+        });
+        push_belt(&mut layout.parts, 5, 1, EAST);
+
+        index_tracks(&mut layout);
+        compact_columns(&mut layout, 1..5);
+        assert_eq!(layout.width, 5);
+        assert!(!layout.feeds.contains_key(&(3, 1)));
     }
 }

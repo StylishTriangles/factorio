@@ -796,23 +796,49 @@ fn tunnel_straight_runs(layout: &mut Layout, columns: std::ops::Range<i32>, proc
     index_tracks(layout);
 }
 
+/// Factorio transfer rule: whether `dst` accepts items arriving from an
+/// adjacent tile pointing in `src_dir`.
+/// - Splitters only accept from behind (`src_dir == dst.direction`), blocking side and front feeds.
+/// - Underground exits (`Kind::Output`) block rear feeds via their hood (`src_dir == dst.direction`)
+///   and opposing front feeds, accepting only perpendicular side-loads.
+/// - Belts and underground entrances accept everything except an opposing head-on feed.
+pub(crate) fn accepts_feed(dst: Part, src_dir: u8) -> bool {
+    match dst.kind {
+        Kind::Belt | Kind::Input => src_dir != (dst.direction + 2) % 4,
+        Kind::Splitter => src_dir == dst.direction,
+        Kind::Output => src_dir % 2 != dst.direction % 2,
+    }
+}
+
 fn index_tracks(layout: &mut Layout) {
     layout.feeds.clear();
     layout.tunnels.clear();
+    let mut occupied = HashMap::with_capacity(layout.parts.len());
     let mut exits = HashMap::new();
-    for part in &layout.parts {
-        let (dx, dy) = DIRECTIONS[part.direction as usize];
-        match part.kind {
-            Kind::Input => continue,
-            Kind::Output => {
-                exits.insert((part.x, part.y, part.direction), (part.x, part.y));
-            }
-            _ => {}
+    for &part in &layout.parts {
+        occupied.insert((part.x, part.y), part);
+        if part.kind == Kind::Splitter {
+            let (dx, dy) = DIRECTIONS[part.direction as usize];
+            occupied.insert((part.x + dy.abs(), part.y + dx.abs()), part);
         }
+        if part.kind == Kind::Output {
+            exits.insert((part.x, part.y, part.direction), (part.x, part.y));
+        }
+    }
+    for part in &layout.parts {
+        if part.kind == Kind::Input {
+            continue;
+        }
+        let (dx, dy) = DIRECTIONS[part.direction as usize];
         let lanes = if part.kind == Kind::Splitter { 2 } else { 1 };
         for lane in 0..lanes {
             let tile = (part.x + dx + dy.abs() * lane, part.y + dy + dx.abs() * lane);
-            layout.feeds.entry(tile).or_default().push(part.direction);
+            if occupied
+                .get(&tile)
+                .is_none_or(|&dst| accepts_feed(dst, part.direction))
+            {
+                layout.feeds.entry(tile).or_default().push(part.direction);
+            }
         }
     }
     for part in layout.parts.iter().filter(|part| part.kind == Kind::Input) {
@@ -1095,7 +1121,9 @@ mod tests {
                         outs[id].push(n + j);
                         continue;
                     }
-                    if let Some(&dst) = tile_to_part.get(&(part.x + dx, part.y + dy)) {
+                    if let Some(&dst) = tile_to_part.get(&(part.x + dx, part.y + dy))
+                        && accepts_feed(layout.parts[dst], part.direction)
+                    {
                         outs[id].push(dst);
                     }
                 }
@@ -1110,7 +1138,9 @@ mod tests {
                             outs[id].push(n + j);
                             continue;
                         }
-                        if let Some(&dst) = tile_to_part.get(&(tx + dx, ty + dy)) {
+                        if let Some(&dst) = tile_to_part.get(&(tx + dx, ty + dy))
+                            && accepts_feed(layout.parts[dst], part.direction)
+                        {
                             outs[id].push(dst);
                         }
                     }
@@ -1669,18 +1699,20 @@ mod tests {
         let mut upstream = vec![Vec::new(); layout.parts.len()];
         for (id, part) in layout.parts.iter().enumerate() {
             let (dx, dy) = DIRECTIONS[part.direction as usize];
-            let mut connect = |tile: Tile| {
-                if let Some(&target) = tiles.get(&tile) {
+            let mut connect = |tile: Tile, check_feed: bool| {
+                if let Some(&target) = tiles.get(&tile)
+                    && (!check_feed || accepts_feed(layout.parts[target], part.direction))
+                {
                     downstream[id].push(target);
                     upstream[target].push(id);
                 }
             };
             if part.kind == Kind::Input {
-                connect(tunnel_ends[&(part.x, part.y)]);
+                connect(tunnel_ends[&(part.x, part.y)], false);
             } else {
-                connect((part.x + dx, part.y + dy));
+                connect((part.x + dx, part.y + dy), true);
                 if part.kind == Kind::Splitter {
-                    connect((part.x + dx + dy.abs(), part.y + dy + dx.abs()));
+                    connect((part.x + dx + dy.abs(), part.y + dy + dx.abs()), true);
                 }
             }
         }
@@ -1721,5 +1753,39 @@ mod tests {
         assert!(get_layout(1, MAX_LANES + 1, 0, 0).is_none());
         assert!(get_layout(1, 1, MAX_GAP + 1, 0).is_none());
         assert!(get_layout(1, 1, 0, MAX_GAP + 1).is_none());
+    }
+
+    #[test]
+    fn splitter_side_and_underground_exit_hood_block_feeds() {
+        let east_splitter = Part {
+            x: 5,
+            y: 3,
+            kind: Kind::Splitter,
+            direction: EAST,
+        };
+        assert!(accepts_feed(east_splitter, EAST));
+        assert!(!accepts_feed(east_splitter, SOUTH));
+        assert!(!accepts_feed(east_splitter, NORTH));
+        assert!(!accepts_feed(east_splitter, WEST));
+
+        let east_exit = Part {
+            x: 4,
+            y: 1,
+            kind: Kind::Output,
+            direction: EAST,
+        };
+        assert!(!accepts_feed(east_exit, EAST));
+        assert!(!accepts_feed(east_exit, WEST));
+        assert!(accepts_feed(east_exit, NORTH));
+        assert!(accepts_feed(east_exit, SOUTH));
+
+        // Factorio-SAT 6→4 blocks the right outlet of Sv at (5, 2) against the
+        // north side of S> at (5, 3); verify feeds and balanced flow reflect that.
+        let six_to_four = get_layout(6, 4, 0, 0).unwrap();
+        assert_eq!(
+            six_to_four.feeds.get(&(5, 3)).map(Vec::as_slice),
+            Some([EAST].as_slice())
+        );
+        check_balanced_flow(&six_to_four, 6, 4);
     }
 }
