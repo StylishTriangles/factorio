@@ -17,7 +17,9 @@ This directory contains an academic LaTeX manuscript (with compiled PDF), a mach
 
 Attaching a $\min(M, N) \times \min(M, N)$ balancer to the *smaller* side of a Property-(U) balancer does **not** guarantee throughput-unlimitedness (Example 4.1 in the PDF):
 
-![Counterexample: (4->2) composed with (2x2) fails throughput-unlimitedness](./4x2_plus_2x2_counterexample.png)
+![In-game 4->2 balancer bottlenecked on the bottom-left splitter](./4x2_plus_2x2_counterexample.png)
+
+*Adding another splitter (or any $2 \times 2$ balancer) to the output won't turn the output into 2 fully saturated belts—the upstream bottlenecked splitter already limits those two active input belts to 1 belt of throughput before items ever reach the output.*
 
 ## Building & Verifying
 
