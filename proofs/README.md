@@ -13,6 +13,12 @@ This directory contains an academic LaTeX manuscript (with compiled PDF), a mach
 - [`lean/BalancerProofs.lean`](./lean/BalancerProofs.lean) — Zero-dependency, `sorry`-free Lean 4 formalization verifying the cut-flow identity on arbitrary/cyclic graphs, Lemma 3.1, Theorem 3.3 (both $M \ge N$ and $N \ge M$), Theorem 3.4 (fractional TU), Theorem 5.1 (Factorio splitter operator monotonicity), and Theorem 5.4 (exact $45/16 < 3$ steady-state fixed point).
 - [`verify_proofs.py`](./verify_proofs.py) — Zero-dependency Python 3 script using exact rational (`fractions.Fraction`) arithmetic and Dinic max-flow to verify every theorem instance and counterexample.
 
+## Why the Square Balancer Must Go on the Larger Side
+
+Attaching a $\min(M, N) \times \min(M, N)$ balancer to the *smaller* side of a Property-(U) balancer does **not** guarantee throughput-unlimitedness (Example 4.1 in the PDF):
+
+![Counterexample: (4->2) composed with (2x2) fails throughput-unlimitedness](./4x2_plus_2x2_counterexample.png)
+
 ## Building & Verifying
 
 ### 1. Machine-checked Lean 4 proof
