@@ -2,8 +2,8 @@
 
 An M→N design must pass both flow checks with all outputs open.
 
-- With all inputs saturated, sustain min(M, N) full belts of throughput, shared equally across the N outputs.
 - Feed each input in isolation and verify that every output receives 1/N of that input’s steady-state flow.
+- Under uniform load of min(M, N)/M per input, the superposition of those single-input flows must sustain min(M, N) full belts (shared equally across the N outputs) without exceeding 1 full belt on any internal belt or splitter port.
 
 Compare finished blueprints for the same M, N and port settings. Include all entry and exit routing in the cost and footprint. Use these categories in priority order.
 

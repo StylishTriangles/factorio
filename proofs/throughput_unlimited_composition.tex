@@ -1,0 +1,796 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=0.92in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,shapes.geometric}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=green!50!black,
+  urlcolor=blue!70!black,
+  pdftitle={Throughput-Unlimited Composition of Factorio Belt Balancers},
+  pdfauthor={Factorio Balancers Project}
+}
+
+% Theorem environments
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+
+% Macros
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\capf}{\operatorname{cap}}
+\newcommand{\maxflow}{\operatorname{maxflow}}
+\newcommand{\netin}{\operatorname{netin}}
+\newcommand{\netout}{\operatorname{netout}}
+\newcommand{\inflow}{\operatorname{in}}
+\newcommand{\outflow}{\operatorname{out}}
+\newcommand{\degm}{\deg^{-}}
+\newcommand{\degp}{\deg^{+}}
+\newcommand{\one}{\mathbf{1}}
+
+\title{\textbf{Throughput-Unlimited Composition of General $M \to N$ Belt Balancers}}
+\author{Factorio Balancers Project}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We prove that composing any $M \to N$ belt balancer $B$ with an $M \times M$ balancer $A$ on its input side when $M \ge N$, or with an $N \times N$ balancer $C$ on its output side when $N \ge M$, yields a \emph{throughput-unlimited} (TU) $M \to N$ balancer in the capacitated network flow model: for every subset of active inputs $S$ ($|S| = k$) and every subset of open outputs $T$ ($|T| = \ell$), the maximum sustainable flow equals $\min(k, \ell)$. More generally, for any fractional input supplies $x \in [0,1]^M$ and fractional output demands $y \in [0,1]^N$, the maximum sustainable flow equals $\min(\sum_i x_i, \sum_j y_j)$.
+
+A key contribution of this note is identifying the exact balance condition required for this composition theorem to hold. We show that the repository's \emph{initial} two-condition acceptance test---single-input $1/N$ output balance plus full-load throughput $\min(M, N)$ with all outputs open---is \textbf{insufficient}, admitting counterexamples on \emph{both} the rectangular $M \to N$ stage ($8 \times 8$ before an input-unbalanced $8 \to 4$ drops to flow $3 < 4$) and even the square $M \times M$ attachment stage (an $8 \times 8$ balancer $A_{\mathrm{bad}}$ passing both initial checks even under exact Factorio physics, yet outputting a skewed $(0.75,0.75,0.75,0.75,0.25,0.25,0.25,0.25)$ distribution on 4 inputs and dropping to flow $3 < 4$ before a textbook $8 \times 8$ butterfly and $2 < 4$ before itself).
+
+Strengthening the acceptance criteria to \emph{uniform-load balance}---Property~(U), now adopted in \texttt{AGENTS.md}---closes both loopholes simultaneously: it guarantees congestion-free even splitting across every subset of inputs for all $M \le N$ balancers \emph{without} forcing individual balancers to be TU, and it is sufficient to prove our unified TU composition theorem for arbitrary acyclic or cyclic (loopback) topologies and arbitrary interface wiring permutations (as well as preserving Property~(U)). Finally, we show why attaching the square balancer to the smaller side fails ($4 \to 2$ followed by $2 \times 2$ drops to flow $1 < 2$), and we analyze exact Factorio equal-split backpressure semantics, proving monotonicity on boundary regimes while exhibiting an exact rational counterexample ($45/16 = 2.8125 < 3$) separating theoretical max-flow TU from physical Factorio steady-state TU when both inputs and outputs are partially constrained.
+\end{abstract}
+
+\vspace{-0.8em}
+\tableofcontents
+\clearpage
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+A belt balancer in \emph{Factorio} is a directed network of conveyor belts, underground belts, and splitters taking $M$ input belts to $N$ output belts. A classical design rule in the Factorio community states that placing two $N \times N$ balancers in series produces a \emph{throughput-unlimited} (TU) $N \times N$ balancer, meaning that any subset of active inputs can sustain full possible throughput into any subset of open outputs without internal bottlenecks.
+
+This note generalizes that principle to arbitrary rectangular $M \to N$ balancers:
+\begin{itemize}[leftmargin=1.8em]
+  \item If $M \ge N$, prepend any $M \times M$ balancer $A$ to the inputs of an $M \to N$ balancer $B$, forming $A \circ_\pi B$.
+  \item If $N \ge M$, append any $N \times N$ balancer $C$ to the outputs of an $M \to N$ balancer $B$, forming $B \circ_\pi C$.
+\end{itemize}
+In both cases, the square balancer is attached to the side of width $K := \max(M, N)$, and the wiring between the two stages may be an arbitrary bijection $\pi : \{1,\dots,K\} \to \{1,\dots,K\}$.
+
+Section~\ref{sec:model} formalizes belt-splitter networks, series composition, and the \emph{uniform-load balance} condition (Property~(U), now enforced in \texttt{AGENTS.md}), showing that any congestion-free balanced splitter network (with or without feedback loops) satisfies Property~(U). Section~\ref{sec:main} proves the unified cut lower bound and establishes that Property~(U) is sufficient for both the subset and fractional TU composition theorems, together with preservation of Property~(U). Section~\ref{sec:sharpness} demonstrates why both the choice of the wider side and Property~(U) are strictly necessary: in particular, Subsection~\ref{subsec:ce-propU} proves that the repository's initial two-condition acceptance test (single-input $1/N$ split plus full-load throughput $\min(M, N)$) fails on \emph{both} rectangular ($8 \to 4$) and square ($8 \times 8$) balancers, and explains how Property~(U) prevents skewed partial-input distributions without forcing individual balancers to be TU. Finally, Section~\ref{sec:factorio-physics} analyzes exact Factorio equal-split backpressure semantics, proving monotonicity on boundary regimes while exhibiting an exact rational counterexample ($45/16 < 3$) separating theoretical max-flow TU from physical Factorio steady-state TU when both $0 < k < M$ and $0 < \ell < N$.
+
+% ============================================================================
+\section{Formal Model and Definitions}
+\label{sec:model}
+
+\begin{definition}[Belt-Splitter Flow Network]
+\label{def:network}
+An \emph{$a \to b$ network} ($a, b \ge 1$) is a finite directed graph $G = (V, E)$ with unit edge capacities $c(e) = 1$ for all $e \in E$, equipped with disjoint ordered sets of \emph{input ports} $I = \{s_1, \dots, s_a\} \subseteq V$ and \emph{output ports} $O = \{t_1, \dots, t_b\} \subseteq V$, satisfying:
+\begin{enumerate}[label=(\roman*)]
+  \item $\degm(s_i) = 0$ and $\degp(s_i) = 1$ for all $s_i \in I$;
+  \item $\degp(t_j) = 0$ and $\degm(t_j) = 1$ for all $t_j \in O$.
+\end{enumerate}
+Vertices in $V_{\mathrm{int}} := V \setminus (I \cup O)$ are \emph{internal vertices} (belt segments, underground pairs, and splitters). Cycles (feedback / loopback belts) among internal vertices are permitted.
+\end{definition}
+
+\begin{remark}[Modeling Belt and Splitter Capacities]
+In Factorio, every belt segment carries at most $1$ full belt of items, and every $2 \times 2$ splitter has at most two incoming belts and two outgoing belts (total capacity $\le 2$). Modeling each belt segment and splitter port connection as a directed edge of capacity $1$ automatically enforces every belt capacity ($\le 1$) and every splitter capacity ($\le 2$, or $\le 1$ when one input or output port is unused, i.e., $1 \to 2$ splitters and $2 \to 1$ mergers). This is identical to the Dinic max-flow model used in balancer verification suites (such as \texttt{Factorio-SAT} and \texttt{src/balancer\_layout.rs}).
+\end{remark}
+
+For any function $f : E \to \R_{\ge 0}$ and vertex $v \in V$, define its incoming flow, outgoing flow, and net inflow by
+\[
+  \inflow_f(v) := \sum_{e \in \delta^-(v)} f(e), \qquad
+  \outflow_f(v) := \sum_{e \in \delta^+(v)} f(e), \qquad
+  \netin_f(v) := \inflow_f(v) - \outflow_f(v),
+\]
+where $\delta^-(v)$ and $\delta^+(v)$ denote the edges entering and leaving $v$, respectively. For any vertex partition $(U, \bar{U})$ of $V$ (meaning $U \cap \bar{U} = \emptyset$ and $U \cup \bar{U} = V$), write
+\[
+  E(U, \bar{U}) := \{(u, v) \in E : u \in U,\, v \in \bar{U}\}, \qquad
+  \capf_G(U, \bar{U}) := |E(U, \bar{U})|.
+\]
+For $S \subseteq I$ and $T \subseteq O$, an \emph{$(S, T)$-cut} is a partition $(U, \bar{U})$ with $S \subseteq U$ and $T \subseteq \bar{U}$, and $\maxflow_G(S, T)$ denotes the maximum value of a feasible flow ($0 \le f(e) \le 1$, $\netin_f(v) = 0$ for $v \in V \setminus (S \cup T)$, $\netin_f(s) \le 0$ for $s \in S$, $\netin_f(t) \ge 0$ for $t \in T$) from $S$ to $T$.
+
+\begin{definition}[Throughput-Unlimited (TU)]
+\label{def:tu}
+An $M \to N$ network $G$ is \emph{throughput-unlimited} (in the capacitated flow model) if for every subset of inputs $S \subseteq I$ and every subset of outputs $T \subseteq O$,
+\[
+  \maxflow_G(S, T) = \min(|S|, |T|).
+\]
+It is \emph{fractionally throughput-unlimited} if for every input supply vector $x \in [0, 1]^M$ and every output demand vector $y \in [0, 1]^N$, the maximum feasible flow in $G$ obeying $\outflow_f(s_i) \le x_i$ and $\inflow_f(t_j) \le y_j$ equals $\min\bigl(\sum_{i=1}^M x_i, \sum_{j=1}^N y_j\bigr)$.
+\end{definition}
+
+\begin{definition}[Series Composition]
+\label{def:compose}
+Let $G_1 = (V_1, E_1)$ be an $a \to b$ network with outputs $O_1 = \{o_1, \dots, o_b\}$, let $G_2 = (V_2, E_2)$ be a $b \to c$ network with inputs $I_2 = \{i_1, \dots, i_b\}$, and let $\pi : \{1, \dots, b\} \to \{1, \dots, b\}$ be any bijection. The \emph{series composition} $G = G_1 \circ_\pi G_2$ is obtained from the disjoint union of $G_1$ and $G_2$ by identifying each output $o_j \in O_1$ with input $i_{\pi(j)} \in I_2$ into a single interface vertex $w_j$. Thus, with $W := \{w_1, \dots, w_b\}$,
+\[
+  V(G) = V_1 \cup V_2, \qquad V_1 \cap V_2 = W, \qquad E(G) = E_1 \sqcup E_2,
+\]
+and the external ports of $G$ are $I(G) = I_1$ and $O(G) = O_2$.
+\end{definition}
+
+\begin{remark}
+Connecting $o_j$ to $i_{\pi(j)}$ via an explicit linking belt edge of capacity $1$ is equivalent to Definition~\ref{def:compose}: one simply appends the linking edge to $G_1$ as its terminal output belt, which does not affect any capacity constraint since every output of $G_1$ carries at most $1$ belt of flow.
+\end{remark}
+
+We now state the exact balance property required of the component balancers.
+
+\begin{definition}[Property~(U): Uniform-Load Balance]
+\label{def:propU}
+An $a \to b$ network $H = (V, E)$ satisfies \emph{Property~(U)} (or is a \emph{uniform-load balancer}) if there exist $a$ non-negative functions $f^{(1)}, \dots, f^{(a)} : E \to \R_{\ge 0}$ such that:
+\begin{enumerate}[label=(U\arabic*)]
+  \item \textbf{Single-input output balance:} For each $i \in \{1, \dots, a\}$,
+  \[
+    \netin_{f^{(i)}}(v) = \begin{cases}
+      -1 & \text{if } v = s_i,\\
+      0 & \text{if } v \in (I \setminus \{s_i\}) \cup V_{\mathrm{int}},\\
+      +1/b & \text{if } v \in O.
+    \end{cases}
+  \]
+  \item \textbf{Uniform full-load feasibility:} Setting $\rho := \min(a, b) / a \in (0, 1]$, every edge $e \in E$ satisfies
+  \[
+    \rho \sum_{i=1}^{a} f^{(i)}(e) \le 1.
+  \]
+\end{enumerate}
+\end{definition}
+
+Notice that when all $a$ inputs are supplied uniformly at rate $\rho = \min(a, b)/a$, the combined flow $f_{\mathrm{unif}} := \rho \sum_{i=1}^a f^{(i)}$ draws $\rho$ equally from every input, obeys all edge capacities ($\le 1$), and delivers $a \cdot \rho \cdot (1/b) = \min(a, b)/b \le 1$ equally to every output, achieving total throughput $\min(a, b)$. Thus Property~(U) captures \emph{simultaneous} output balance and congestion-free uniform input balance.
+
+\begin{proposition}[Splitter Networks with Arbitrary Feedback Loops Satisfy Property~(U)]
+\label{prop:splitter-U}
+Let $H = (V, E)$ be an $a \to b$ splitter network in which every internal vertex $v \in V_{\mathrm{int}}$ has $\degp(v) \in \{1, 2\}$ and has a directed path to at least one output $t \in O$. Suppose that under unsaturated equal-splitting semantics (each internal vertex splits its total incoming flow equally across its outgoing edges):
+\begin{enumerate}[label=(\alph*)]
+  \item feeding unit rate into any single input $s_i$ alone yields steady-state flow $1/b$ at every output $t_j \in O$; and
+  \item feeding uniform rate $\rho = \min(a, b)/a$ into all $a$ inputs simultaneously yields an unsaturated steady-state flow in which every edge carries at most $1$.
+\end{enumerate}
+Then $H$ satisfies Property~(U).
+\end{proposition}
+
+\begin{proof}
+Index the vertices $V$ and let $P$ be the $|V| \times |V|$ routing matrix with $P_{v,u} = 1/\degp(u)$ for each edge $(u, v) \in E$ with $u \notin O$ (and $P_{v,u} = 0$ otherwise). Note that $P \ge 0$ and every column corresponding to $u \notin O$ sums to $1$, while columns corresponding to $t \in O$ are zero. Because every non-output vertex has a directed path to $O$, the transpose $P^\top$ is the transition matrix of a finite absorbing Markov chain whose absorbing states are $O$. Hence the spectral radius of $P$ satisfies $\rho_{\mathrm{spec}}(P) < 1$, so the Neumann series $(I - P)^{-1} = \sum_{m=0}^{\infty} P^m$ converges and is entrywise non-negative.
+
+For any non-negative input rate vector $x \in \R_{\ge 0}^a$ (embedded into $\R_{\ge 0}^{|V|}$ supported on $I$), the unique steady-state vertex throughput vector is $v(x) = (I - P)^{-1} x = \sum_{i=1}^a x_i v(e_i)$, and the induced edge flow $f(x)(u, w) := v(x)_u / \degp(u)$ is linear and entrywise non-negative in $x$:
+\[
+  f(x) = \sum_{i=1}^a x_i f^{(i)}, \qquad f^{(i)} := f(e_i) \ge 0.
+\]
+By construction, $f^{(i)}$ conserves flow at all $V_{\mathrm{int}}$, has $\netin_{f^{(i)}}(s_i) = -1$ and $\netin_{f^{(i)}}(s_{i'}) = 0$ ($i' \ne i$), and by~(a) has $\netin_{f^{(i)}}(t_j) = 1/b$ for all $t_j \in O$, establishing~(U1). By~(b), $f(\rho \one) = \rho \sum_{i=1}^a f^{(i)} \le \one$ edgewise, establishing~(U2).
+\end{proof}
+
+% ============================================================================
+\section{Main Theorems}
+\label{sec:main}
+
+The engine of the entire proof is a single universal cut lower bound valid for \emph{any} $a \to b$ Property-(U) balancer, regardless of whether $a > b$, $a = b$, or $a < b$.
+
+\begin{lemma}[Unified Weighted Cut Lower Bound]
+\label{lem:cut-bound}
+Let $H = (V, E)$ be an $a \to b$ network satisfying Property~(U), let $(U, \bar{U})$ be any partition of $V$, and let $x \in [0, 1]^a$ be any vector of input weights. Writing $I_U := I \cap U$, $O_{\bar{U}} := O \cap \bar{U}$, and $X_U := \sum_{i : s_i \in I_U} x_i$, we have
+\begin{equation}
+\label{eq:cut-bound}
+  \capf_H(U, \bar{U}) \;\ge\; \frac{X_U \cdot |O_{\bar{U}}|}{\max(a, b)}.
+\end{equation}
+In particular, taking $x = \one$ yields
+\begin{equation}
+\label{eq:cut-bound-unweighted}
+  \capf_H(U, \bar{U}) \;\ge\; \frac{|I \cap U| \cdot |O \cap \bar{U}|}{\max(a, b)}.
+\end{equation}
+\end{lemma}
+
+\begin{proof}
+Let $f^{(1)}, \dots, f^{(a)}$ be the single-input flows guaranteed by Property~(U), and let $\rho = \min(a, b)/a$. Define $g : E \to \R_{\ge 0}$ by
+\[
+  g(e) := \rho \sum_{i : s_i \in I_U} x_i \, f^{(i)}(e) \qquad (e \in E).
+\]
+Because $0 \le x_i \le 1$ and $f^{(i)}(e) \ge 0$, Property~(U2) gives
+\begin{equation}
+\label{eq:g-cap}
+  0 \;\le\; g(e) \;\le\; \rho \sum_{i=1}^{a} f^{(i)}(e) \;\le\; 1 \qquad \forall e \in E.
+\end{equation}
+Now evaluate $\netin_g(v)$ at every vertex $v \in \bar{U}$ using linearity of $\netin$ and Property~(U1):
+\begin{itemize}[leftmargin=1.8em]
+  \item If $v \in I \cap \bar{U}$, then $v \notin I_U$, so $\netin_{f^{(i)}}(v) = 0$ for every $s_i \in I_U$, hence $\netin_g(v) = 0$.
+  \item If $v \in V_{\mathrm{int}} \cap \bar{U}$, then $\netin_{f^{(i)}}(v) = 0$ for every $i$, hence $\netin_g(v) = 0$.
+  \item If $v \in O_{\bar{U}} = O \cap \bar{U}$, then $\netin_{f^{(i)}}(v) = 1/b$ for every $i$, hence
+  \[
+    \netin_g(v) = \rho \sum_{i : s_i \in I_U} x_i \cdot \frac{1}{b} = \frac{\min(a, b)}{ab} \, X_U = \frac{X_U}{\max(a, b)},
+  \]
+  where the last equality uses the identity $ab = \min(a, b)\max(a, b)$.
+\end{itemize}
+Summing $\netin_g(v)$ over all $v \in \bar{U}$, every edge with both endpoints in $\bar{U}$ cancels ($+g(e)$ at its head and $-g(e)$ at its tail), leaving the net flow crossing from $U$ to $\bar{U}$:
+\[
+  \sum_{e \in E(U, \bar{U})} g(e) \;-\; \sum_{e \in E(\bar{U}, U)} g(e)
+  \;=\; \sum_{v \in \bar{U}} \netin_g(v)
+  \;=\; |O_{\bar{U}}| \cdot \frac{X_U}{\max(a, b)}.
+\]
+Finally, since $0 \le g(e) \le 1$ on every edge by~\eqref{eq:g-cap}, we drop the non-positive second sum and bound $g(e) \le 1$ on $E(U, \bar{U})$:
+\[
+  \capf_H(U, \bar{U})
+  \;=\; \sum_{e \in E(U, \bar{U})} 1
+  \;\ge\; \sum_{e \in E(U, \bar{U})} g(e)
+  \;\ge\; \sum_{e \in E(U, \bar{U})} g(e) - \sum_{e \in E(\bar{U}, U)} g(e)
+  \;=\; \frac{X_U \cdot |O_{\bar{U}}|}{\max(a, b)}. \qedhere
+\]
+\end{proof}
+
+\begin{remark}
+Notice that Lemma~\ref{lem:cut-bound} does not require acyclicity or flow decomposition: any internal circulation in $g$ cancels identically when summing $\netin_g(v)$ over $\bar{U}$.
+\end{remark}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  box/.style={draw, rounded corners=4pt, minimum width=3.1cm, minimum height=3.4cm, thick, fill=blue!4},
+  port/.style={circle, draw, fill=white, inner sep=1.8pt, thick},
+  uport/.style={circle, draw=blue!70!black, fill=blue!20, inner sep=2pt, thick},
+  vport/.style={circle, draw=red!70!black, fill=red!18, inner sep=2pt, thick},
+  scale=1.0
+]
+  % Stage 1 and Stage 2 boxes
+  \node[box] (G1) at (0,0) {};
+  \node[box] (G2) at (5.4,0) {};
+  \node[above=2pt of G1, font=\small\bfseries] {$G_1$ ($\max = K$)};
+  \node[above=2pt of G2, font=\small\bfseries] {$G_2$ ($\max = K$)};
+
+  % Inputs S (blue, in U)
+  \node[uport] (s1) at (-2.3, 1.1) {};
+  \node[uport] (s2) at (-2.3, 0.35) {};
+  \node[port]  (s3) at (-2.3, -0.5) {};
+  \node[port]  (s4) at (-2.3, -1.15) {};
+  \node[left=4pt of s1, font=\scriptsize, blue!70!black] {$S \subseteq U$};
+  \node[left=4pt of s2, font=\scriptsize, blue!70!black] {($|S| = k$)};
+
+  % Interface W (size K = max(M,N)): r in U, K-r in \bar{U}
+  \node[uport] (w1) at (2.7, 1.15) {};
+  \node[uport] (w2) at (2.7, 0.45) {};
+  \node[vport] (w3) at (2.7, -0.45) {};
+  \node[vport] (w4) at (2.7, -1.15) {};
+  \node[above=4pt of w1, font=\scriptsize\bfseries] {$W$ ($|W| = K$)};
+
+  % Outputs T (red, in \bar{U})
+  \node[port]  (t1) at (7.7, 1.1) {};
+  \node[vport] (t2) at (7.7, 0.25) {};
+  \node[vport] (t3) at (7.7, -0.55) {};
+  \node[vport] (t4) at (7.7, -1.15) {};
+  \node[right=4pt of t3, font=\scriptsize, red!70!black] {$T \subseteq \bar{U}$};
+  \node[right=4pt of t4, font=\scriptsize, red!70!black] {($|T| = \ell$)};
+
+  % Edges
+  \foreach \s in {s1,s2,s3,s4} {
+    \draw[->] (\s) -- (G1.west |- \s);
+  }
+  \foreach \w in {w1,w2,w3,w4} {
+    \draw[->] (G1.east |- \w) -- (\w);
+    \draw[->] (\w) -- (G2.west |- \w);
+  }
+  \foreach \t in {t1,t2,t3,t4} {
+    \draw[->] (G2.east |- \t) -- (\t);
+  }
+
+  % Cut curve
+  \draw[dashed, very thick, orange!85!black]
+    (-0.85, -2.0) .. controls (0.3, -1.3) and (1.5, -0.25) .. (2.7, 0.0)
+    .. controls (3.9, 0.25) and (5.1, 1.3) .. (6.25, 2.0);
+  \node[orange!85!black, font=\scriptsize\bfseries] at (0.3, -1.95) {Cut $(U, \bar{U})$};
+
+  % Annotations inside G1 and G2
+  \node[font=\scriptsize, align=center] at (-0.15, 0.45) {$\capf_{G_1}(U_1,\bar{U}_1)$\\[2pt]$\ge k\bigl(1 - \frac{r}{K}\bigr)$};
+  \node[font=\scriptsize, align=center] at (5.55, -0.45) {$\capf_{G_2}(U_2,\bar{U}_2)$\\[2pt]$\ge \ell\bigl(\frac{r}{K}\bigr)$};
+
+  % Brace labels for W_U and W_V
+  \node[font=\tiny, blue!70!black] at (2.7, 0.80) {$r$};
+  \node[font=\tiny, red!70!black]  at (2.7, -0.80) {$K{-}r$};
+\end{tikzpicture}
+\caption{Unified cut decomposition of $G = G_1 \circ_\pi G_2$ with interface width $K = \max(M, N)$. Any $(S, T)$-cut $(U, \bar{U})$ places $r$ interface vertices in $U$ and $K - r$ in $\bar{U}$, yielding a convex combination $k(1 - r/K) + \ell(r/K) \ge \min(k, \ell)$.}
+\label{fig:cut-decomp}
+\end{figure}
+
+We now prove our main result.
+
+\begin{theorem}[Throughput-Unlimited Series Composition]
+\label{thm:main}
+Let $M, N \ge 1$ be integers, let $B$ be any $M \to N$ network satisfying Property~(U), and let $K := \max(M, N)$. Construct an $M \to N$ network $G = G_1 \circ_\pi G_2$ via an arbitrary interface bijection $\pi : \{1, \dots, K\} \to \{1, \dots, K\}$ as follows:
+\begin{itemize}[leftmargin=1.8em]
+  \item \textbf{Case 1 ($M \ge N$, so $K = M$):} Set $G_1 = A$ (any $M \times M$ network satisfying Property~(U)) and $G_2 = B$.
+  \item \textbf{Case 2 ($N \ge M$, so $K = N$):} Set $G_1 = B$ and $G_2 = C$ (any $N \times N$ network satisfying Property~(U)).
+\end{itemize}
+Then $G$ is throughput-unlimited: for every subset of inputs $S \subseteq I(G)$ with $|S| = k$ and every subset of outputs $T \subseteq O(G)$ with $|T| = \ell$,
+\[
+  \maxflow_G(S, T) = \min(k, \ell).
+\]
+\end{theorem}
+
+\begin{proof}
+First, $\maxflow_G(S, T) \le \min(k, \ell)$ immediately: the cut $(S, V(G) \setminus S)$ has capacity $\sum_{s \in S} \degp(s) = k$, and the cut $(V(G) \setminus T, T)$ has capacity $\sum_{t \in T} \degm(t) = \ell$.
+
+For the reverse inequality, by the Max-Flow Min-Cut Theorem (Ford--Fulkerson), it suffices to show that every $(S, T)$-cut $(U, \bar{U})$ of $G$ satisfies $\capf_G(U, \bar{U}) \ge \min(k, \ell)$. Observe that in \emph{both} Case~1 and Case~2:
+\begin{enumerate}[label=(\alph*)]
+  \item $G_1$ has dimensions $M \to K$, so $\max(M, K) = K$;
+  \item $G_2$ has dimensions $K \to N$, so $\max(K, N) = K$;
+  \item the interface $W = V(G_1) \cap V(G_2)$ has size $|W| = K$.
+\end{enumerate}
+Let $(U, \bar{U})$ be any $(S, T)$-cut of $G$, and restrict it to $G_1$ and $G_2$ by setting
+\[
+  U_1 := U \cap V(G_1), \quad \bar{U}_1 := \bar{U} \cap V(G_1), \qquad
+  U_2 := U \cap V(G_2), \quad \bar{U}_2 := \bar{U} \cap V(G_2).
+\]
+Define $r := |W \cap U| \in \{0, 1, \dots, K\}$, so that $|W \cap \bar{U}| = K - r$. Because $E(G) = E(G_1) \sqcup E(G_2)$ is a disjoint union of edges, the cut capacity splits additively (Figure~\ref{fig:cut-decomp}):
+\[
+  \capf_G(U, \bar{U}) = \capf_{G_1}(U_1, \bar{U}_1) + \capf_{G_2}(U_2, \bar{U}_2).
+\]
+Applying Lemma~\ref{lem:cut-bound} (equation~\eqref{eq:cut-bound-unweighted}) to $G_1$ and $G_2$ separately:
+\begin{itemize}[leftmargin=1.8em]
+  \item In $G_1$: since $S \subseteq I(G_1) \cap U_1$ and $O(G_1) \cap \bar{U}_1 = W \cap \bar{U}$,
+  \[
+    \capf_{G_1}(U_1, \bar{U}_1) \;\ge\; \frac{|I(G_1) \cap U_1| \cdot |W \cap \bar{U}|}{\max(M, K)} \;\ge\; \frac{k (K - r)}{K} \;=\; k\left(1 - \frac{r}{K}\right).
+  \]
+  \item In $G_2$: since $I(G_2) \cap U_2 = W \cap U$ and $T \subseteq O(G_2) \cap \bar{U}_2$,
+  \[
+    \capf_{G_2}(U_2, \bar{U}_2) \;\ge\; \frac{|W \cap U| \cdot |O(G_2) \cap \bar{U}_2|}{\max(K, N)} \;\ge\; \frac{r \ell}{K} \;=\; \ell\left(\frac{r}{K}\right).
+  \]
+\end{itemize}
+Setting $\theta := r / K \in [0, 1]$ and adding both inequalities gives a convex combination of $k$ and $\ell$:
+\[
+  \capf_G(U, \bar{U}) \;\ge\; (1 - \theta) k + \theta \ell \;\ge\; (1 - \theta)\min(k, \ell) + \theta \min(k, \ell) \;=\; \min(k, \ell).
+\]
+Since $(U, \bar{U})$ was arbitrary, $\maxflow_G(S, T) \ge \min(k, \ell)$, completing the proof.
+\end{proof}
+
+In fact, the exact same cut argument yields the stronger fractional throughput theorem for arbitrary partial belt rates.
+
+\begin{theorem}[Fractional Throughput-Unlimited Composition]
+\label{thm:fractional}
+Under the hypotheses of Theorem~\ref{thm:main}, the composed network $G = G_1 \circ_\pi G_2$ is fractionally throughput-unlimited: for any input supply caps $x \in [0, 1]^M$ with total supply $X := \sum_{i=1}^M x_i$ and any output demand caps $y \in [0, 1]^N$ with total demand $Y := \sum_{j=1}^N y_j$, the maximum feasible flow in $G$ equals $\min(X, Y)$.
+\end{theorem}
+
+\begin{proof}
+Form the augmented network $\widehat{G}$ by adding a super-source $s^*$ with edges $(s^*, s_i)$ of capacity $x_i$ ($1 \le i \le M$) and a super-sink $t^*$ with edges $(t_j, t^*)$ of capacity $y_j$ ($1 \le j \le N$). The cuts $(\{s^*\}, V(\widehat{G}) \setminus \{s^*\})$ and $(V(\widehat{G}) \setminus \{t^*\}, \{t^*\})$ give the upper bound $\maxflow_{\widehat{G}}(s^*, t^*) \le \min(X, Y)$.
+
+Now let $(\widehat{U}, \widehat{\bar{U}})$ be any $(s^*, t^*)$-cut in $\widehat{G}$ ($s^* \in \widehat{U}$, $t^* \in \widehat{\bar{U}}$), and set $U := \widehat{U} \setminus \{s^*\}$, $\bar{U} := \widehat{\bar{U}} \setminus \{t^*\}$, $I_U := I(G) \cap U$, $O_{\bar{U}} := O(G) \cap \bar{U}$, $X_U := \sum_{i : s_i \in I_U} x_i$, $Y_{\bar{U}} := \sum_{j : t_j \in O_{\bar{U}}} y_j$, and $r := |W \cap U|$. Let $\theta := r / K \in [0, 1]$.
+
+The edges of $\widehat{G}$ crossing $(\widehat{U}, \widehat{\bar{U}})$ partition into four disjoint sets:
+\begin{enumerate}[label=(\arabic*)]
+  \item Edges $(s^*, s_i)$ with $s_i \in I(G) \setminus I_U$, contributing total capacity $X - X_U$.
+  \item Edges $(t_j, t^*)$ with $t_j \in O(G) \setminus O_{\bar{U}}$, contributing total capacity $Y - Y_{\bar{U}}$.
+  \item Edges of $G_1$ crossing $(U_1, \bar{U}_1)$: by Lemma~\ref{lem:cut-bound} (equation~\eqref{eq:cut-bound}),
+  \[
+    \capf_{G_1}(U_1, \bar{U}_1) \;\ge\; \frac{X_U (K - r)}{K} \;=\; (1 - \theta) X_U.
+  \]
+  \item Edges of $G_2$ crossing $(U_2, \bar{U}_2)$: since $y_j \le 1$ for every $j$, we have $|O_{\bar{U}}| \ge \sum_{j : t_j \in O_{\bar{U}}} y_j = Y_{\bar{U}}$, so Lemma~\ref{lem:cut-bound} (equation~\eqref{eq:cut-bound-unweighted}) yields
+  \[
+    \capf_{G_2}(U_2, \bar{U}_2) \;\ge\; \frac{r \, |O_{\bar{U}}|}{K} \;\ge\; \theta Y_{\bar{U}}.
+  \]
+\end{enumerate}
+Summing all four contributions and using $X_U \le X$, $Y_{\bar{U}} \le Y$, and $\theta, 1 - \theta \ge 0$:
+\begin{align*}
+  \capf_{\widehat{G}}(\widehat{U}, \widehat{\bar{U}})
+  &\;\ge\; (X - X_U) + (Y - Y_{\bar{U}}) + (1 - \theta) X_U + \theta Y_{\bar{U}}\\
+  &\;=\; \bigl(X - \theta X_U\bigr) + \bigl(Y - (1 - \theta) Y_{\bar{U}}\bigr)\\
+  &\;\ge\; (1 - \theta) X + \theta Y \;\ge\; \min(X, Y).
+\end{align*}
+By the Max-Flow Min-Cut Theorem, $\maxflow_{\widehat{G}}(s^*, t^*) = \min(X, Y)$.
+\end{proof}
+
+\begin{corollary}[Preservation of Uniform-Load Balance]
+\label{cor:preserve-U}
+Under the hypotheses of Theorem~\ref{thm:main}, the composed network $G = G_1 \circ_\pi G_2$ itself satisfies Property~(U). Consequently, $G$ is both a uniform-load $M \to N$ balancer and (fractionally) throughput-unlimited.
+\end{corollary}
+
+\begin{proof}
+Let $f_1^{(1)}, \dots, f_1^{(M)}$ and $f_2^{(1)}, \dots, f_2^{(K)}$ witness Property~(U) for $G_1$ and $G_2$. For each $i \in \{1, \dots, M\}$, define $f^{(i)} : E(G) \to \R_{\ge 0}$ by
+\[
+  f^{(i)}(e) := \begin{cases}
+    f_1^{(i)}(e) & \text{if } e \in E(G_1),\\[2pt]
+    \displaystyle\frac{1}{K} \sum_{w=1}^{K} f_2^{(w)}(e) & \text{if } e \in E(G_2).
+  \end{cases}
+\]
+At each interface vertex $w_j \in W$, the inflow from $G_1$ is $1/K$ (by~(U1) for $G_1$) and the outflow into $G_2$ is $1/K$ (by~(U1) for $G_2$), so $\netin_{f^{(i)}}(w_j) = 0$. At each output $t \in O(G)$, $\netin_{f^{(i)}}(t) = \frac{1}{K} \sum_{w=1}^K \frac{1}{N} = \frac{1}{N}$, verifying~(U1).
+
+For~(U2), set $\rho = \min(M, N) / M$. On $e \in E(G_1)$:
+\[
+  \rho \sum_{i=1}^M f^{(i)}(e) = \frac{\min(M, N)}{M} \sum_{i=1}^M f_1^{(i)}(e) \le \frac{\min(M, K)}{M} \sum_{i=1}^M f_1^{(i)}(e) \le 1,
+\]
+since $\min(M, N) \le M = \min(M, K)$. On $e \in E(G_2)$:
+\begin{align*}
+  \rho \sum_{i=1}^M f^{(i)}(e)
+  &= \frac{\min(M, N)}{M} \cdot M \cdot \frac{1}{K} \sum_{w=1}^K f_2^{(w)}(e)
+   = \frac{\min(M, N)}{K} \sum_{w=1}^K f_2^{(w)}(e) \\
+  &\le \frac{\min(K, N)}{K} \sum_{w=1}^K f_2^{(w)}(e) \le 1,
+\end{align*}
+since $\min(M, N) \le N = \min(K, N)$ (as $K = \max(M, N) \ge N$). Thus~(U2) holds on all of $E(G)$.
+\end{proof}
+
+% ============================================================================
+\section{Sharpness of Hypotheses: Necessity Counterexamples}
+\label{sec:sharpness}
+
+Every hypothesis of Theorem~\ref{thm:main} is essential. We exhibit explicit counterexamples showing that (1) attaching the square balancer to the smaller side fails, and (2) weakening Property~(U) to single-input output balance plus full-load max-flow fails.
+
+\subsection{Counterexample 1: Attaching the Square Balancer to the Smaller Side}
+\label{subsec:ce-side}
+
+If $M > N$ and one appends an $N \times N$ balancer $C$ to the \emph{output} of $B$ ($M \to N$) instead of prepending $M \times M$ to the input, the interface has width $N < M$. In the cut analysis of Theorem~\ref{thm:main}, the bound degrades to $k(N-r)/M + \ell(r/N)$, which at $r = 0$ falls to $k N / M < k$.
+
+\begin{example}[$4 \to 2$ followed by $2 \times 2$]
+\label{ex:wrong-side}
+Let $M = 4, N = 2$. Construct a $4 \to 2$ balancer $B$ as follows:
+\begin{itemize}[leftmargin=1.8em]
+  \item Merge $(s_1, s_2) \xrightarrow{2\to 1} u_1$ and $(s_3, s_4) \xrightarrow{2\to 1} u_2$ via two $2 \to 1$ mergers.
+  \item Feed $(u_1, u_2)$ into a single $2 \times 2$ splitter outputting $(o_1, o_2)$.
+\end{itemize}
+Clearly $B$ satisfies Property~(U): each single input sends $1/2$ to both $o_1$ and $o_2$, and under uniform load $\rho = 2/4 = 1/2$, we have $u_1 = u_2 = 1/2 + 1/2 = 1 \le 1$ and $o_1 = o_2 = 1$.
+
+Now append \emph{any} $2 \times 2$ balancer $C$ to $(o_1, o_2)$, forming $B \circ C$, and choose $S = \{s_1, s_2\}$ ($k = 2$) and $T = \{t_1, t_2\}$ ($\ell = 2$). Every path from $S$ to $T$ must traverse the single unit-capacity belt $u_1$. Hence
+\[
+  \maxflow_{B \circ C}(S, T) = 1 < 2 = \min(2, 2).
+\]
+By contrast, prepending any $4 \times 4$ Property-(U) balancer $A$ to form $A \circ B$ is TU by Theorem~\ref{thm:main}.
+
+Dually, for $M = 2, N = 4$, take $B$ to consist of a $2 \times 2$ splitter $(s_1, s_2) \to (u_1, u_2)$ followed by two $1 \to 2$ splitters $u_1 \to (t_1, t_2)$ and $u_2 \to (t_3, t_4)$. Then $B$ satisfies Property~(U), yet for \emph{any} $2 \times 2$ balancer $A$ prepended on the input, $A \circ B$ has $\maxflow_{A \circ B}(\{s_1, s_2\}, \{t_1, t_2\}) = 1 < 2$ because edge $u_1$ separates $S$ from $T$.
+\end{example}
+
+\subsection{Counterexample 2: Why the Initial Acceptance Criteria (W1)+(W2) Were Insufficient}
+\label{subsec:ce-propU}
+
+Prior to adopting Property~(U) in \texttt{AGENTS.md}, the repository's initial acceptance criteria for an $M \to N$ balancer checked only two extreme regimes (with all outputs open):
+\begin{enumerate}[label=(W\arabic*)]
+  \item With all $M$ inputs saturated and all $N$ outputs open, the design sustains $\min(M, N)$ full belts of throughput, shared equally across the $N$ outputs;
+  \item Feeding each single input $s_i$ alone at rate $1$ delivers $1/N$ of its steady-state flow to every output $t_j$.
+\end{enumerate}
+The two counterexamples below prove that~(W1) and~(W2) are \textbf{strictly too weak} to guarantee Theorem~\ref{thm:main}---failing not only on the rectangular $M \to N$ stage (Example~\ref{ex:non-propU}), but \emph{even on the square $M \times M$ attachment balancer itself} (Example~\ref{ex:square-non-propU}), even when~(W1) holds under exact physical Factorio splitter semantics. In both cases, upgrading the acceptance criteria to Property~(U) eliminates the pathology and makes Theorem~\ref{thm:main} hold unconditionally.
+
+\begin{example}[Failure on the Rectangular Stage: $8 \times 8$ Butterfly Before an Input-Unbalanced $8 \to 4$]
+\label{ex:non-propU}
+Let $M = 8, N = 4$. Construct an $8 \to 4$ network $B$ on inputs $\{w_1, \dots, w_8\}$ and outputs $\{t_1, \dots, t_4\}$ as follows:
+\begin{itemize}[leftmargin=1.8em]
+  \item Merge the five inputs $w_1, w_2, w_3, w_4, w_5$ into a single unit-capacity belt $e^*$ via a chain of four $2 \to 1$ mergers: $(((w_1 + w_2) + w_3) + w_4) + w_5 \to e^*$.
+  \item Leave $w_6, w_7, w_8$ as three separate unit-capacity belts.
+  \item Feed the four belts $(e^*, w_6, w_7, w_8)$ into a standard 2-stage $4 \times 4$ butterfly balancer producing $(t_1, t_2, t_3, t_4)$.
+\end{itemize}
+Verify that $B$ satisfies both~(W1) and~(W2):
+\begin{itemize}[leftmargin=1.8em]
+  \item \emph{(W1) Full-load max-flow:} Routing $1$ belt through $e^*$ (e.g., from $w_1$) and $1$ belt through each of $w_6, w_7, w_8$ feeds four full belts into the $4 \times 4$ butterfly, sustaining $4 = \min(8, 4)$ full belts shared equally across $(t_1, t_2, t_3, t_4)$.
+  \item \emph{(W2) Single-input balance:} Any single input $w_j$ fed at rate $1$ enters one of the four ports $(e^*, w_6, w_7, w_8)$ at rate $1$ and is split by the $4 \times 4$ butterfly into exact flow $1/4$ on every output $t_1, t_2, t_3, t_4$.
+\end{itemize}
+However, $B$ violates Property~(U2): at uniform load $\rho = 4/8 = 1/2$, edge $e^*$ receives flow $5 \cdot \frac{1}{2} = \frac{5}{2} > 1$.
+
+Now prepend the standard 3-stage $8 \times 8$ butterfly balancer $A$ (which satisfies Property~(U)):
+\begin{itemize}[leftmargin=1.8em]
+  \item Stage~1 pairs $(s_1, s_2)$, $(s_3, s_4)$, $(s_5, s_6)$, $(s_7, s_8)$.
+  \item Stage~2 pairs wires within $\{1,2,3,4\}$ and within $\{5,6,7,8\}$, producing four top-half wires $(a_1, a_2, a_3, a_4)$ and four bottom-half wires $(b_1, b_2, b_3, b_4)$.
+  \item Stage~3 pairs $(a_1, b_1) \to (w_1, w_2)$, $(a_2, b_2) \to (w_3, w_4)$, $(a_3, b_3) \to (w_5, w_6)$, and $(a_4, b_4) \to (w_7, w_8)$.
+\end{itemize}
+Choose $S = \{s_1, s_2, s_3, s_4\}$ ($k = 4$) and $T = \{t_1, t_2, t_3, t_4\}$ ($\ell = 4$). Consider the 3-edge cut $C^* = \{e^*, a_3, a_4\}$:
+\begin{itemize}[leftmargin=1.8em]
+  \item Every path from $S$ leaves the top half of Stage~2 along one of $a_1, a_2, a_3, a_4$.
+  \item Paths using $a_3$ or $a_4$ are cut directly by $C^*$.
+  \item Paths using $a_1$ reach $\{w_1, w_2\} \subseteq \{w_1, \dots, w_5\}$ and must cross $e^* \in C^*$.
+  \item Paths using $a_2$ reach $\{w_3, w_4\} \subseteq \{w_1, \dots, w_5\}$ and must cross $e^* \in C^*$.
+\end{itemize}
+Therefore $C^*$ separates $S$ from $T$ with capacity $3$, proving
+\[
+  \maxflow_{A \circ B}(S, T) \;\le\; 3 \;<\; 4 \;=\; \min(4, 4).
+\]
+\end{example}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  sp/.style={draw, rectangle, minimum width=0.55cm, minimum height=0.65cm, font=\tiny, fill=gray!12, thick},
+  mg/.style={draw, trapezium, trapezium angle=70, shape border rotate=270, minimum height=0.55cm, font=\tiny, fill=orange!15, thick},
+  cut/.style={red!80!black, very thick},
+  scale=0.92
+]
+  % Top/bottom Stage 1-2 blocks of A
+  \node[draw, rounded corners=3pt, minimum width=1.6cm, minimum height=2.2cm, fill=blue!6, font=\scriptsize, align=center]
+    (top) at (0, 1.3) {$S = \{s_1..s_4\}$\\[-1pt]Stage 1--2};
+  \node[draw, rounded corners=3pt, minimum width=1.6cm, minimum height=2.2cm, fill=gray!8, font=\scriptsize, align=center]
+    (bot) at (0, -1.5) {$\{s_5..s_8\}$\\[-1pt]Stage 1--2};
+
+  % Stage 3 splitters of A
+  \node[sp] (p1) at (3.0,  2.1) {$S_{3,1}$};
+  \node[sp] (p2) at (3.0,  0.7) {$S_{3,2}$};
+  \node[sp] (p3) at (3.0, -0.7) {$S_{3,3}$};
+  \node[sp] (p4) at (3.0, -2.1) {$S_{3,4}$};
+
+  % Wires a1..a4 from top to Stage 3
+  \draw[->] (top.east |- 0, 2.2) -- node[above, font=\tiny] {$a_1$} (p1.west |- 0, 2.2);
+  \draw[->] (top.east |- 0, 1.6) -- (1.6, 1.6) -- (1.9, 0.85) -- node[above, font=\tiny] {$a_2$} (p2.west |- 0, 0.85);
+  \draw[->, cut] (top.east |- 0, 1.0) -- (1.45, 1.0) -- (1.95, -0.55) -- (p3.west |- 0, -0.55);
+  \node[red!80!black, font=\tiny\bfseries] at (2.15, -0.18) {$a_3$ (cut)};
+  \draw[->, cut] (top.east |- 0, 0.4) -- (1.2, 0.4) -- (1.95, -1.95) -- (p4.west |- 0, -1.95);
+  \node[red!80!black, font=\tiny\bfseries] at (2.15, -1.55) {$a_4$ (cut)};
+
+  % Dashed inactive wires from bottom
+  \draw[->, gray!55, dashed] (bot.east |- 0, -0.6) -- (p1.west |- 0, 1.95);
+  \draw[->, gray!55, dashed] (bot.east |- 0, -1.2) -- (p2.west |- 0, 0.55);
+  \draw[->, gray!55, dashed] (bot.east |- 0, -1.8) -- (p3.west |- 0, -0.85);
+  \draw[->, gray!55, dashed] (bot.east |- 0, -2.3) -- (p4.west |- 0, -2.25);
+
+  % 5->1 merger block in B
+  \node[draw, rounded corners=3pt, minimum width=1.4cm, minimum height=3.1cm, fill=orange!10, font=\scriptsize, align=center]
+    (m5) at (6.0, 1.0) {$5 \to 1$\\merger\\$(w_1..w_5)$};
+
+  % Wires w1..w8
+  \draw[->] (p1.east |- 0, 2.25) -- node[above, font=\tiny] {$w_1$} (m5.west |- 0, 2.25);
+  \draw[->] (p1.east |- 0, 1.95) -- node[below, font=\tiny] {$w_2$} (m5.west |- 0, 1.95);
+  \draw[->] (p2.east |- 0, 0.85) -- node[above, font=\tiny] {$w_3$} (m5.west |- 0, 0.85);
+  \draw[->] (p2.east |- 0, 0.55) -- node[below, font=\tiny] {$w_4$} (m5.west |- 0, 0.55);
+  \draw[->] (p3.east |- 0, -0.55) -- (4.5, -0.55) -- (4.8, -0.2) -- node[above, font=\tiny] {$w_5$} (m5.west |- 0, -0.2);
+
+  % 4x4 butterfly in B
+  \node[draw, rounded corners=3pt, minimum width=1.8cm, minimum height=3.6cm, fill=green!7, font=\scriptsize, align=center]
+    (bf4) at (9.6, -0.4) {$4 \times 4$\\butterfly\\$\to T$};
+
+  \draw[->, cut] (m5.east) -- node[above, font=\tiny] {$e^*$ (cut)} (bf4.west |- m5.east);
+  \draw[->] (p3.east |- 0, -0.85) -- node[below, font=\tiny, pos=0.68] {$w_6$} (bf4.west |- 0, -0.85);
+  \draw[->] (p4.east |- 0, -1.95) -- node[above, font=\tiny, pos=0.6] {$w_7$} (bf4.west |- 0, -1.95);
+  \draw[->] (p4.east |- 0, -2.25) -- node[below, font=\tiny, pos=0.6] {$w_8$} (bf4.west |- 0, -2.25);
+
+  % Outputs
+  \foreach \y in {0.8, 0.0, -0.8, -1.6} {
+    \draw[->] (bf4.east |- 0, \y) -- ++(0.7, 0);
+  }
+\end{tikzpicture}
+\caption{Counterexample~\ref{ex:non-propU}: $B$ passes single-input output balance and full-load max-flow $4$, yet violates Property~(U2) on $e^*$. Prepending a standard $8 \times 8$ butterfly $A$ still admits the 3-edge $(S, T)$-cut $\{e^*, a_3, a_4\}$ of capacity $3 < 4$.}
+\label{fig:ce-non-propU}
+\end{figure}
+
+One might hope that on a \emph{square} attachment balancer ($M \times M$), full-load throughput $M$ forces every input to supply a full belt and therefore automatically rules out hidden bottlenecks. The following example disproves this: even a square $8 \times 8$ balancer can satisfy both~(W1) (in both Dinic max-flow \emph{and} exact Factorio steady-state physics!) and~(W2), yet still violate Property~(U2), produce heavily skewed partial-input distributions, and fail TU under series composition.
+
+\begin{example}[Failure on the Square Attachment Stage: An $8 \times 8$ Balancer $A_{\mathrm{bad}}$ Passing (W1)+(W2)]
+\label{ex:square-non-propU}
+Let $M = N = 8$, partitioned into top lanes $\{0, 1, 2, 3\}$ and bottom lanes $\{4, 5, 6, 7\}$. Construct an acyclic $8 \times 8$ splitter network $A_{\mathrm{bad}}$ as follows:
+\begin{enumerate}[leftmargin=1.8em]
+  \item Route $\{0, 1, 2, 3\}$ through a standard $4 \times 4$ butterfly to $(a_0, a_1, a_2, a_3)$, and route $\{4, 5, 6, 7\}$ through a second $4 \times 4$ butterfly to $(b_0, b_1, b_2, b_3)$.
+  \item Split each $a_i \xrightarrow{1\to 2} (t_i, c_i)$ and each $b_i \xrightarrow{1\to 2} (u_i, d_i)$ for $i \in \{0, 1, 2, 3\}$.
+  \item Merge all four $c_0, c_1, c_2, c_3$ via a balanced binary tree of $2 \to 1$ mergers onto a \emph{single} crossing belt $e_{\mathrm{tb}}$ (capacity $1$), and symmetrically merge $d_0, d_1, d_2, d_3$ onto a \emph{single} crossing belt $e_{\mathrm{bt}}$ (capacity $1$).
+  \item Split $e_{\mathrm{bt}}$ via a $1 \to 4$ binary tree into $(q_0, q_1, q_2, q_3)$ and merge $(t_i, q_i) \xrightarrow{2\to 1} o_i$; split $e_{\mathrm{tb}}$ via a $1 \to 4$ binary tree into $(p_0, p_1, p_2, p_3)$ and merge $(u_i, p_i) \xrightarrow{2\to 1} o_{4+i}$.
+\end{enumerate}
+\textbf{Verification that $A_{\mathrm{bad}}$ passes both initial criteria~(W1) and~(W2):}
+\begin{itemize}[leftmargin=1.8em]
+  \item \emph{(W2) Single-input even split:} Feeding any single top input at rate $1$ delivers $1/4$ to each $a_i$, hence $t_i = c_i = 1/8$. The four $t_i$ deliver $1/8$ directly to $o_0, \dots, o_3$, while $c_0 + c_1 + c_2 + c_3 = 1/2 \le 1$ crosses $e_{\mathrm{tb}}$ without congestion and splits into $p_i = 1/8$ on $o_4, \dots, o_7$. By symmetry, every single input delivers exact flow $1/8$ to every output.
+  \item \emph{(W1) Full-load throughput (both max-flow and exact Factorio physics):} With all $8$ inputs saturated ($x = \one$) and all $8$ outputs open ($y = \one$), both $e_{\mathrm{tb}}$ and $e_{\mathrm{bt}}$ saturate at capacity $1$. Because the merger trees are balanced, each $c_i$ and $d_i$ is backpressured equally to $1/4$, while $q_i = p_i = 1/4$. Each splitter $a_i \to (t_i, c_i)$ then overflows its remaining $1 - 1/4 = 3/4$ onto $t_i$, so every top output receives $t_i + q_i = 3/4 + 1/4 = 1$ (and symmetrically every bottom output receives $u_i + p_i = 1$). Thus $A_{\mathrm{bad}}$ sustains $8/8$ full belts equally across all $8$ outputs even in physical Factorio steady-state!
+\end{itemize}
+\textbf{Why $A_{\mathrm{bad}}$ fails both partial-input balance and TU composition:}
+\begin{itemize}[leftmargin=1.8em]
+  \item \emph{Violation of Property~(U2):} Under the unsaturated superposition $\sum_{i=0}^7 f^{(i)}$, belt $e_{\mathrm{tb}}$ carries $4 \cdot \tfrac{1}{2} = 2 > 1$ (and likewise $e_{\mathrm{bt}}$ carries $2 > 1$). Full-load throughput~(W1) only succeeded because internal backpressure silently redirected half of the crossing traffic straight back into its own half.
+  \item \emph{Skewed partial-input distribution:} Feeding only the top four inputs $S = \{0, 1, 2, 3\}$ with all $8$ outputs open saturates $e_{\mathrm{tb}}$ at $1$, yielding the uneven output profile
+  \[
+    \bigl(o_0, \dots, o_7\bigr) \;=\; \bigl(\tfrac{3}{4},\, \tfrac{3}{4},\, \tfrac{3}{4},\, \tfrac{3}{4},\, \tfrac{1}{4},\, \tfrac{1}{4},\, \tfrac{1}{4},\, \tfrac{1}{4}\bigr) \;\neq\; \bigl(\tfrac{1}{2}, \dots, \tfrac{1}{2}\bigr).
+  \]
+  \item \emph{Failure of TU when composed with a textbook $8 \times 8$ butterfly $\mathrm{bf}_8$:} In $A_{\mathrm{bad}} \circ \mathrm{bf}_8$, take $S = \{0, 1, 2, 3\}$ ($k = 4$) and $T = \{0, 1, 4, 5\}$ ($\ell = 4$, the outputs of two Stage-3 splitters of $\mathrm{bf}_8$). Separating $W_U = \{0, 1, 2, 3\}$ from $W_V = \{4, 5, 6, 7\}$ cuts only the single belt $e_{\mathrm{tb}}$ (capacity $1$) in $A_{\mathrm{bad}}$ and only $2$ wires from $W_U$ to $T$ in $\mathrm{bf}_8$, giving
+  \[
+    \maxflow_{A_{\mathrm{bad}} \circ \mathrm{bf}_8}(S, T) \;=\; 1 + 2 \;=\; 3 \;<\; 4 \;=\; \min(4, 4).
+  \]
+  Composing $A_{\mathrm{bad}} \circ A_{\mathrm{bad}}$ on $S = \{0, 1, 2, 3\}$ and $T = \{4, 5, 6, 7\}$ degrades even further to $\maxflow_{A_{\mathrm{bad}} \circ A_{\mathrm{bad}}}(S, T) = 1 + 1 = 2 < 4$.
+\end{itemize}
+\end{example}
+
+\begin{proposition}[Property~(U) Eliminates Skewed Partial-Input Splits Without Forcing TU]
+\label{prop:U-subset-balance}
+Let $H$ be any $M \to N$ splitter network satisfying Property~(U) (now required by \texttt{AGENTS.md}).
+\begin{enumerate}[label=(\roman*)]
+  \item \textbf{Subset-input even balance for all $M \le N$:} Whenever $M \le N$ (in particular, for every square $M \times M$ and expanding $M < N$ balancer), feeding \emph{any} subset of inputs $S \subseteq I$ ($|S| = k$) at rate $1$ with all outputs open produces zero internal congestion and delivers exact steady-state flow $k / N$ to every output $t_j \in O$---completely ruling out skewed distributions such as $(\tfrac{3}{4},\tfrac{3}{4},\tfrac{3}{4},\tfrac{3}{4},\tfrac{1}{4},\tfrac{1}{4},\tfrac{1}{4},\tfrac{1}{4})$.
+  \item \textbf{Does not force TU out of the box:} Property~(U) is strictly weaker than TU. Standard compact balancers such as the 4-splitter $4 \times 4$ butterfly, the 12-splitter $8 \times 8$ butterfly (vs.\ 20 splitters for TU), and cyclic loopback balancers ($3 \times 3$, $5 \times 5$, $6 \times 6$) all satisfy Property~(U) while remaining non-TU when subsets of outputs are blocked.
+  \item \textbf{Sufficient for TU composition:} By Theorem~\ref{thm:main}, attaching any Property-(U) $M \times M$ balancer on the input ($M \ge N$) or $N \times N$ balancer on the output ($N \ge M$) upgrades any Property-(U) $M \to N$ balancer to a (fractionally) max-flow TU balancer.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+For~(i), when $M \le N$ we have $\rho = \min(M, N)/M = 1$, so~(U2) gives $\sum_{i=1}^M f^{(i)}(e) \le 1$ on every edge $e \in E(H)$. For any subset $S \subseteq I$ of size $k$, the linear superposition $g_S := \sum_{i \in S} f^{(i)}$ satisfies $0 \le g_S(e) \le \sum_{i=1}^M f^{(i)}(e) \le 1$ everywhere and delivers $k/N \le 1$ to every output. Because no edge reaches congestion, no backpressure arises and $g_S$ is the exact steady-state flow. Claims~(ii) and~(iii) follow immediately from standard butterfly cuts (e.g., $\mathrm{bf}_4$ has $\maxflow(\{0,1\}, \{0,2\}) = 1 < 2$) and Theorem~\ref{thm:main}.
+\end{proof}
+
+\begin{remark}[Stronger Subset-Input Feasibility for Standalone $M > N$ Balancers]
+When $M > N$, Property~(U2) only bounds the uniform-load sum $\frac{N}{M}\sum_{i=1}^M f^{(i)}(e) \le 1$, which is exact for TU series composition $(M \times M) \circ (M \to N)$ because the $M \times M$ prefix smooths any $k \le N$ inputs to uniform rate $k/M \le N/M$. If one additionally desires a \emph{standalone} contracting balancer ($M > N$) to sustain full throughput $k$ with exact $(k/N, \dots, k/N)$ even split for every subset of $k \le N$ saturated inputs (all outputs open), the exact condition is \emph{Property~($\mathrm{U}^+$)}: on every edge $e$, the sum of the $\min(M, N)$ largest single-input flows $\{f^{(1)}(e), \dots, f^{(M)}(e)\}$ is at most $1$. Property~($\mathrm{U}^+$) coincides with Property~(U) for $M \le N$, implies Property~(U) for $M > N$, and still does not force TU out of the box.
+\end{remark}
+
+% ============================================================================
+\section{Capacitated Max-Flow vs.\ Exact Factorio Splitter Physics}
+\label{sec:factorio-physics}
+
+Theorem~\ref{thm:main} proves throughput-unlimitedness in the \emph{capacitated flow network} model, where splitters may route items arbitrarily subject to edge capacities $\le 1$. In actual \emph{Factorio} gameplay, however, splitters enforce a stricter local rule: \emph{equal splitting with overflow} on outputs and \emph{equal drawing with starvation} on inputs (formalized as the steady-state semantics of splitter networks by Cou\"etoux, Gastaldi, and Naves~\cite{CGN2024}).
+
+\subsection{Exact Factorio Splitter Steady-State Model and Monotonicity}
+
+In the steady-state model, each edge $e \in E$ carries a \emph{supply} $s(e) \in [0, 1]$ (maximum rate pushable from upstream) and a \emph{demand} $d(e) \in [0, 1]$ (maximum rate acceptable downstream), with realized flow $f(e) = \min(s(e), d(e))$. External inputs have fixed supplies $s(e) = x_i$ and external outputs have fixed demands $d(e) = y_j$. At each splitter vertex $v$ with incoming edges $\delta^-(v)$ and outgoing edges $\delta^+(v)$ (each of size $1$ or $2$), writing $S_v := \sum_{e \in \delta^-(v)} s(e)$ and $D_v := \sum_{e \in \delta^+(v)} d(e)$:
+\begin{align}
+  s(e_1) &= \begin{cases}
+    \min(1, S_v) & \text{if } \delta^+(v) = \{e_1\},\\
+    \min\!\bigl(1, \max(S_v/2,\, S_v - d(e_2))\bigr) & \text{if } \delta^+(v) = \{e_1, e_2\},
+  \end{cases} \label{eq:fact-s}\\
+  d(e_1) &= \begin{cases}
+    \min(1, D_v) & \text{if } \delta^-(v) = \{e_1\},\\
+    \min\!\bigl(1, \max(D_v/2,\, D_v - s(e_2))\bigr) & \text{if } \delta^-(v) = \{e_1, e_2\}.
+  \end{cases} \label{eq:fact-d}
+\end{align}
+One checks directly that any fixed point $(s, d)$ of~\eqref{eq:fact-s}--\eqref{eq:fact-d} satisfies flow conservation,
+\[
+  \sum_{e \in \delta^-(v)} f(e) = \sum_{e \in \delta^+(v)} f(e) = \min(S_v, D_v),
+\]
+together with output fairness ($f(e_1) < f(e_2) \implies f(e_1) = d(e_1)$) and input fairness ($f(e_1) < f(e_2) \implies f(e_1) = s(e_1)$).
+
+\begin{theorem}[Monotonicity of Factorio Splitter Steady States]
+\label{thm:monotonicity}
+Let $\tilde{d}(e) := -d(e) \in [-1, 0]$. The update operator $\Phi : (s, \tilde{d}) \mapsto (s', \tilde{d}')$ defined by~\eqref{eq:fact-s}--\eqref{eq:fact-d} is coordinatewise order-preserving (monotone non-decreasing) in $(s, \tilde{d})$ and in the boundary data $(x, -y)$. Consequently:
+\begin{enumerate}[label=(\roman*)]
+  \item \textbf{Blocking outputs never decreases flow at open outputs:} Fixing $x$ and decreasing $y$ (e.g., blocking a subset of outputs) can only increase $s(e)$ and decrease $d(e)$ on every edge $e$, so the flow $\min(s(t), y_t)$ at every unblocked output $t$ is non-decreasing.
+  \item \textbf{Starving inputs never decreases demand at active inputs:} Fixing $y$ and decreasing $x$ can only decrease $s(e)$ and increase $d(e)$ on every edge $e$, so the flow $\min(x_i, d(s_i))$ drawn from every active input $s_i$ is non-decreasing.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Rewrite~\eqref{eq:fact-s}--\eqref{eq:fact-d} in terms of $(s, \tilde{d})$:
+\begin{align*}
+  s'(e_1) &= \min\!\Bigl(1,\, \max\!\bigl(\tfrac{1}{2} S_v,\, S_v + \tilde{d}(e_2)\bigr)\Bigr),\\
+  \tilde{d}'(e_1) &= \max\!\Bigl(-1,\, \min\!\bigl(\tfrac{1}{2}\tilde{D}_v,\, \tilde{D}_v + s(e_2)\bigr)\Bigr),
+\end{align*}
+where $\tilde{D}_v := \sum_{e \in \delta^+(v)} \tilde{d}(e)$ (and analogously for degree-1 ports). Since addition, $\min$, and $\max$ are non-decreasing in every argument, $\Phi$ is monotone on the complete lattice $[0, 1]^{|E|} \times [-1, 0]^{|E|}$ with respect to the product order. By the Knaster--Tarski theorem, extremal fixed points vary monotonically with $(x, -y)$. Claims~(i) and~(ii) follow immediately.
+\end{proof}
+
+\begin{corollary}[Boundary Regimes Under Exact Factorio Physics]
+\label{cor:factorio-boundary}
+In the composition $G = G_1 \circ_\pi G_2$ of Theorem~\ref{thm:main} (for any Property-(U) splitter networks $G_1, G_2$, acyclic or cyclic), exact Factorio splitter steady-state throughput equals $\min(k, \ell)$ in the following boundary regimes:
+\begin{enumerate}[label=(\alph*)]
+  \item \textbf{All outputs open ($\ell = N$, any $M, N$ and any $S \subseteq I$):} throughput is $\min(k, N)$.
+  \item \textbf{All inputs active ($k = M$) with $M \ge N$ (any $T \subseteq O$):} throughput is $\ell = \min(M, \ell)$.
+\end{enumerate}
+\end{corollary}
+
+\begin{proof}
+For~(a), let $y = \one$ (all outputs open):
+\begin{itemize}[leftmargin=1.8em]
+  \item If $k \le N$: in $G_1$, the unsaturated linear flow $g_1 = \sum_{i \in S} f_1^{(i)}$ obeys $g_1(e) \le \sum_{i=1}^M f_1^{(i)}(e) \le 1$ on every edge $e \in E(G_1)$ (since $\min(M, K)/M = 1$ in both cases) and delivers uniform rate $k / K$ to every interface vertex $w \in W$. Entering $G_2$ with uniform input $(k/K)\one$, since $k \le N = \min(K, N)$ we have $k/K \le \min(K, N)/K = \rho_2$, so the unsaturated linear flow in $G_2$ is $(k/N) f_2(\rho_2 \one) \le \one$ on every edge and delivers $k/N \le 1$ to every output. Because no edge exceeds capacity $1$, no backpressure arises anywhere, and this linear flow is an exact Factorio steady state with total throughput $k = \min(k, N)$.
+  \item If $k > N$: pick any subset $S' \subseteq S$ with $|S'| = N$. By the previous bullet, input $\one_{S'}$ delivers $s(t) = 1$ to every output $t \in O$. Increasing input supplies from $\one_{S'}$ to $\one_S$ only increases $s(t)$ by Theorem~\ref{thm:monotonicity}, so every output still receives $1$, yielding throughput $N = \min(k, N)$.
+\end{itemize}
+For~(b), assume $M \ge N$ and $x = \one$. When $y = \one$, every output already receives flow $1$ ($s(t) = 1$ for all $t \in O$). Decreasing $y$ from $\one$ to $\one_T$ only increases $s(t)$ on every unblocked output $t \in T$ by Theorem~\ref{thm:monotonicity}(i), so every $t \in T$ still receives $\min(s(t), 1) = 1$, giving total throughput $\ell = \min(M, \ell)$.
+\end{proof}
+
+\begin{remark}
+When both $0 < k < M$ and $0 < \ell < N$ (or when $M < N$ with $k = M$ and $\ell < N$), reducing $x$ from $\one$ and reducing $y$ from $\one$ move $(s, -d)$ in \emph{opposite} lattice directions under Theorem~\ref{thm:monotonicity}, so monotonicity alone no longer prevents throughput loss.
+\end{remark}
+
+\subsection{Counterexample 3: Separation Between Max-Flow TU and Factorio Steady-State TU}
+\label{subsec:ce-factorio}
+
+Surprisingly, when both $0 < k < M$ and $0 < \ell < N$, \textbf{Property~(U) alone does not guarantee full throughput under exact Factorio equal-split backpressure semantics}, even for $M = N = 4$!
+
+\begin{theorem}[Strict Separation of Max-Flow TU and Factorio Steady-State TU]
+\label{thm:separation}
+There exists an 11-splitter acyclic $4 \times 4$ balancer $B^*$ satisfying Property~(U) such that, when composed after the standard 4-splitter $4 \times 4$ butterfly balancer $A$:
+\begin{enumerate}[label=(\roman*)]
+  \item $A \circ B^*$ is \textbf{max-flow throughput-unlimited} (by Theorem~\ref{thm:main}, $\maxflow_{A \circ B^*}(S, T) = \min(|S|, |T|)$ for all $S, T \subseteq \{0, 1, 2, 3\}$); yet
+  \item for $S = \{0, 1, 2\}$ ($k = 3$) and $T = \{o_0, o_2, o_3\}$ ($\ell = 3$, blocking only $o_1$), the exact rational steady-state throughput of $A \circ B^*$ under Factorio splitter semantics~\eqref{eq:fact-s}--\eqref{eq:fact-d} is
+  \[
+    F_{\mathrm{Factorio}} \;=\; \frac{45}{16} \;=\; 2.8125 \;<\; 3 \;=\; \min(3, 3).
+  \]
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Define $B^*$ on inputs $(x_0, x_1, x_2, x_3)$ and outputs $(o_0, o_1, o_2, o_3)$ by the following 11 splitters in three layers:
+\begin{enumerate}[label=\textbf{Layer \arabic*:}, leftmargin=5.2em]
+  \item $(x_0, x_2) \xrightarrow{2\times 2} (w_0, w_2)$ and $(x_1, x_3) \xrightarrow{2\times 2} (w_1, w_3)$.
+  \item $w_0 \xrightarrow{1\to 2} (e_1, e_2)$, \; $(e_1, w_1) \xrightarrow{2\times 2} (p_0, p_1)$, \; $w_2 \xrightarrow{1\to 2} (q_0, q_1)$, \; $q_0 \xrightarrow{1\to 2} (r_0, r_1)$, \; $w_3 \xrightarrow{1\to 2} (v_0, v_1)$.
+  \item $(p_0, r_0) \xrightarrow{2\to 1} o_0$, \; $(p_1, r_1) \xrightarrow{2\to 1} o_1$, \; $(e_2, v_0) \xrightarrow{2\to 1} o_2$, \; $(q_1, v_1) \xrightarrow{2\to 1} o_3$.
+\end{enumerate}
+\textbf{Verification of Property~(U) for $B^*$:}
+\begin{itemize}[leftmargin=1.8em]
+  \item Feeding $x_0 = 1$ (or $x_2 = 1$) alone gives $w_0 = w_2 = \tfrac{1}{2}$, $w_1 = w_3 = 0$, hence $e_1 = e_2 = q_0 = q_1 = \tfrac{1}{4}$, $p_0 = p_1 = r_0 = r_1 = \tfrac{1}{8}$, $v_0 = v_1 = 0$, yielding $(o_0, o_1, o_2, o_3) = (\tfrac{1}{4}, \tfrac{1}{4}, \tfrac{1}{4}, \tfrac{1}{4})$.
+  \item Feeding $x_1 = 1$ (or $x_3 = 1$) alone gives $w_1 = w_3 = \tfrac{1}{2}$, $w_0 = w_2 = 0$, hence $p_0 = p_1 = v_0 = v_1 = \tfrac{1}{4}$ and all other internal edges $0$, again yielding $(o_0, o_1, o_2, o_3) = (\tfrac{1}{4}, \tfrac{1}{4}, \tfrac{1}{4}, \tfrac{1}{4})$.
+  \item Under uniform full load $x = (1, 1, 1, 1)$, we have $w_i = 1$, $e_1 = e_2 = q_0 = q_1 = v_0 = v_1 = \tfrac{1}{2}$, $p_0 = p_1 = \tfrac{3}{4}$, $r_0 = r_1 = \tfrac{1}{4}$, and $o_j = 1$; every edge carries flow $\le 1$.
+\end{itemize}
+Thus $B^*$ satisfies Property~(U), so by Theorem~\ref{thm:main}, $A \circ B^*$ (with identity interface wiring, where $A$ has Stage~1 splitters $(s_0, s_1) \to (a_0, a_1)$, $(s_2, s_3) \to (a_2, a_3)$ and Stage~2 splitters $(a_0, a_2) \to (x_0, x_2)$, $(a_1, a_3) \to (x_1, x_3)$) is max-flow TU.
+
+\textbf{Exact Factorio steady-state for $S = \{0, 1, 2\}$, $T = \{o_0, o_2, o_3\}$:}
+Set $s(s_0) = s(s_1) = s(s_2) = 1$, $s(s_3) = 0$, and $d(o_0) = d(o_2) = d(o_3) = 1$, $d(o_1) = 0$. Direct substitution into~\eqref{eq:fact-s}--\eqref{eq:fact-d} (independently verified over $\mathbb{Q}$ by \texttt{verify\_proofs.py}) confirms that the following rational vector $(s, d, f = \min(s, d))$ is an exact fixed point:
+
+\begin{center}
+\small
+\begin{tabular}{@{}lccc@{\qquad}lccc@{}}
+\toprule
+Edge & $s(e)$ & $d(e)$ & $f(e)$ & Edge & $s(e)$ & $d(e)$ & $f(e)$ \\
+\midrule
+$s_0, s_1$ & $1$     & $29/32$ & $29/32$ & $w_3$      & $1$     & $1$     & $1$     \\
+$s_2$      & $1$     & $1$     & $1$     & $e_1$      & $3/8$   & $5/16$  & $5/16$  \\
+$s_3$      & $0$     & $53/64$ & $0$     & $e_2$      & $7/16$  & $1/2$   & $7/16$  \\
+$a_0$      & $1$     & $1$     & $1$     & $p_0$      & $1$     & $5/8$   & $5/8$   \\
+$a_1$      & $1$     & $13/16$ & $13/16$ & $p_1$      & $39/64$ & $0$     & $0$     \\
+$a_2$      & $1/2$   & $1$     & $1/2$   & $q_0, q_1$ & $3/8$   & $1/2$   & $3/8$   \\
+$a_3$      & $1/2$   & $21/32$ & $1/2$   & $r_0$      & $3/8$   & $1/2$   & $3/8$   \\
+$x_0, x_2$ & $3/4$   & $1$     & $3/4$   & $r_1$      & $3/16$  & $0$     & $0$     \\
+$x_1, x_3$ & $27/32$ & $21/32$ & $21/32$ & $v_0$      & $1/2$   & $9/16$  & $1/2$   \\
+$w_0$      & $3/4$   & $13/16$ & $3/4$   & $v_1$      & $1/2$   & $5/8$   & $1/2$   \\
+$w_1$      & $27/32$ & $5/16$  & $5/16$  & $o_0$      & $1$     & $1$     & $1$     \\
+$w_2$      & $3/4$   & $1$     & $3/4$   & $o_1$      & $51/64$ & $0$     & $0$     \\
+           &         &         &         & $o_2$      & $15/16$ & $1$     & $15/16$ \\
+           &         &         &         & $o_3$      & $7/8$   & $1$     & $7/8$   \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The exact bottleneck mechanism is transparent from the table:
+\begin{itemize}[leftmargin=1.8em]
+  \item Output $o_1$ is blocked ($d(o_1) = 0$), forcing $d(p_1) = d(r_1) = 0$, so $q_0 = \tfrac{3}{8}$ routes entirely through $r_0 = \tfrac{3}{8}$ into $o_0$, leaving residual demand $d(p_0) = 1 - \tfrac{3}{8} = \tfrac{5}{8}$.
+  \item At splitter $(e_1, w_1) \to (p_0, p_1)$, total output demand is $D = \tfrac{5}{8} + 0 = \tfrac{5}{8}$. Both inputs $e_1$ ($s = \tfrac{3}{8} > \tfrac{5}{16}$) and $w_1$ ($s = \tfrac{27}{32} > \tfrac{5}{16}$) exceed $D/2 = \tfrac{5}{16}$, so input fairness backpressures both equally to $d(e_1) = d(w_1) = \tfrac{5}{16}$.
+  \item Consequently, at Layer~1 splitter $(x_1, x_3) \to (w_1, w_3)$, output $w_3$ saturates at capacity $1$ while $w_1$ accepts only $\tfrac{5}{16}$, capping total demand at $\tfrac{21}{16}$ and backpressuring $x_1, x_3$ to $\tfrac{21}{32}$. This propagates back through $(a_1, a_3) \to (x_1, x_3)$ to backpressure $a_1$ to $\tfrac{13}{16}$. Because $a_0$ is already saturated at capacity $1$, Stage~1 splitter $(s_0, s_1) \to (a_0, a_1)$ cannot divert the remaining $\tfrac{3}{16}$ into $a_0$, choking $s_0$ and $s_1$ to $\tfrac{29}{32}$ each.
+  \item Meanwhile, $e_2 = \tfrac{3}{4} - \tfrac{5}{16} = \tfrac{7}{16}$, $q_1 = \tfrac{3}{8}$, and $v_0 = v_1 = \tfrac{1}{2}$, leaving $o_2$ and $o_3$ starved at $\tfrac{15}{16}$ and $\tfrac{7}{8}$.
+\end{itemize}
+Summing the open outputs (and identically the active inputs $\tfrac{29}{32} + \tfrac{29}{32} + 1$) yields
+\[
+  F_{\mathrm{Factorio}} = f(o_0) + f(o_2) + f(o_3) = 1 + \frac{15}{16} + \frac{7}{8} = \frac{45}{16} = 2.8125 < 3. \qedhere
+\]
+\end{proof}
+
+\begin{remark}[Practical Impact on Standard Factorio Balancers]
+The counterexample $B^*$ in Theorem~\ref{thm:separation} relies on asymmetric $1 \to 2$ / $2 \to 1$ internal mergers whose full-load edge utilization is strictly unequal ($3/4$ vs.\ $1/4$ on $(p_0, r_0)$). In exhaustive exact simulations of standard butterfly networks ($4 \times 4$, $8 \times 8$), rectangular reductions ($4 \to 2$, $8 \to 4$, $2 \to 4$, $3 \to 2$), and cyclic loopback balancers ($3 \times 3$, $5 \times 5$, $6 \times 6$, $7 \times 7$), every tested composition $G_1 \circ_\pi G_2$ achieved $100\%$ throughput under both capacitated max-flow \emph{and} exact Factorio splitter physics. Characterizing the exact structural subclass of Property-(U) splitter networks (for instance, pure $2 \times 2$ regular splitter networks) for which max-flow TU implies Factorio steady-state TU remains an intriguing open problem.
+\end{remark}
+
+% ============================================================================
+\section{Machine-Checked Verification}
+\label{sec:verification}
+
+All central results in this paper are independently verified at two levels in the accompanying \texttt{factorio/proofs/} directory:
+\begin{enumerate}[leftmargin=1.8em]
+  \item \textbf{Formal Lean~4 proof (\texttt{lean/BalancerProofs.lean}):} A zero-dependency, \texttt{sorry}-free Lean~4 formalization over $\mathbb{Q}$ (compiled via \texttt{lake build}) with the following correspondence:
+  \begin{center}
+  \footnotesize
+  \begin{tabular}{@{}ll@{}}
+  \toprule
+  Paper Result & Lean~4 Theorem (\texttt{BalancerProofs.*}) \\
+  \midrule
+  Cut-flow identity (cyclic graphs) & \texttt{FlowNet.sum\_netIn\_eq\_cut\_flow} \\
+  Lemma~\ref{lem:cut-bound} (weighted cut bound) & \texttt{unified\_weighted\_cut\_bound} \\
+  Lemma~\ref{lem:cut-bound} (unweighted cut bound) & \texttt{unified\_cut\_bound} \\
+  Theorem~\ref{thm:main}, Case~1 ($M \ge N$) & \texttt{tu\_series\_composition\_M\_ge\_N} \\
+  Theorem~\ref{thm:main}, Case~2 ($N \ge M$) & \texttt{tu\_series\_composition\_N\_ge\_M} \\
+  Theorem~\ref{thm:fractional} (fractional supplies/demands) & \texttt{fractional\_tu\_series\_composition} \\
+  Theorem~\ref{thm:monotonicity} (Factorio supply monotonicity) & \texttt{factorio\_supply\_monotone} \\
+  Theorem~\ref{thm:monotonicity} (Factorio demand monotonicity) & \texttt{factorio\_demand\_monotone} \\
+  Theorem~\ref{thm:separation} (exact $45/16 < 3$ steady state) & \texttt{counterexample3\_exact\_steady\_state} \\
+  \bottomrule
+  \end{tabular}
+  \end{center}
+  \item \textbf{Exact rational test suite (\texttt{verify\_proofs.py}):} A zero-dependency Python~3 script using exact \texttt{fractions.Fraction} arithmetic and Dinic max-flow that exhaustively verifies representative compositions (acyclic and cyclic, across all interface permutations) together with Counterexamples~\ref{ex:wrong-side}, \ref{ex:non-propU}, \ref{ex:square-non-propU}, and Theorem~\ref{thm:separation}.
+\end{enumerate}
+
+% ============================================================================
+\begin{thebibliography}{9}
+
+\bibitem{CGN2024}
+B.~Cou\"etoux, B.~Gastaldi, and G.~Naves,
+\emph{The steady-states of splitter networks},
+arXiv:2404.05472 [cs.DM], 2024.
+
+\bibitem{FF1956}
+L.~R.~Ford, Jr.\ and D.~R.~Fulkerson,
+\emph{Maximal flow through a network},
+Canadian Journal of Mathematics \textbf{8} (1956), 399--404.
+
+\bibitem{Benes1965}
+V.~E.~Bene\v{s},
+\emph{Mathematical Theory of Connecting Networks and Telephone Traffic},
+Academic Press, 1965.
+
+\end{thebibliography}
+
+\end{document}

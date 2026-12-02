@@ -1,0 +1,6 @@
+name = "BalancerProofs"
+version = "0.1.0"
+defaultTargets = ["BalancerProofs"]
+
+[[lean_lib]]
+name = "BalancerProofs"
